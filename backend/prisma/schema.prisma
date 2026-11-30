@@ -1,0 +1,312 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  FARMER
+  OPERATOR
+  ADMIN
+}
+
+enum ResourceType {
+  NONE
+  MACHINE
+  LABOUR
+  STORAGE
+  TRANSPORT
+}
+
+enum BookingStatus {
+  CONFIRMED
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+}
+
+enum TokenStatus {
+  WAITING
+  CALLED
+  PROCESSING
+  COMPLETED
+  CANCELLED
+}
+
+enum ProcurementStage {
+  GATE
+  QUALITY_CHECK
+  WEIGHMENT
+  PROCUREMENT
+  PAYMENT
+}
+
+enum StageStatus {
+  PENDING
+  IN_PROGRESS
+  COMPLETED
+}
+
+enum NotificationType {
+  BOOKING_CONFIRMED
+  BOOKING_CANCELLED
+  TOKEN_UPDATE
+  QUEUE_CHANGE
+  ETA_CHANGE
+  ARRIVAL_UPDATE
+  STAGE_UPDATE
+  DISRUPTION
+  CENTRE_REOPENED
+}
+
+enum SimulationEventType {
+  SPEED_CHANGE
+  MACHINE_BREAKDOWN
+  MACHINE_RESTORED
+  LABOUR_SHORTAGE
+  STORAGE_REDUCED
+  TRANSPORT_DISRUPTION
+  CENTRE_CLOSED
+  CENTRE_REOPENED
+}
+
+model User {
+  id               Int                 @id @default(autoincrement())
+  fullName         String
+  phone            String              @unique
+  passwordHash     String
+  role             Role                @default(FARMER)
+  assignedCentreId Int?
+  assignedCentre   ProcurementCentre?  @relation("AssignedOperators", fields: [assignedCentreId], references: [id], onDelete: SetNull)
+  isActive         Boolean             @default(true)
+  isDemo           Boolean             @default(false)
+  createdAt        DateTime            @default(now())
+  updatedAt        DateTime            @updatedAt
+
+  farmerProfile     FarmerProfile?
+  bookings          Booking[]
+  processingRecords ProcessingRecord[]
+  trackingUpdates   ProcurementTracking[]
+  notifications     Notification[]
+  simulationEvents  SimulationEvent[]
+  auditLogs         AuditLog[]
+
+  @@index([role, isDemo])
+}
+
+model FarmerProfile {
+  id           Int      @id @default(autoincrement())
+  userId       Int      @unique
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  village      String
+  district     String
+  state        String
+  farmerIdCode String?
+  isDemo       Boolean  @default(false)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+}
+
+model ProcurementCentre {
+  id                   Int      @id @default(autoincrement())
+  name                 String
+  code                 String   @unique
+  village              String
+  district             String
+  state                String
+  address              String?
+  openTime             String   @default("09:00")
+  closeTime            String   @default("17:00")
+  dailyCapacity        Int      @default(40)
+  defaultAvgMinutes    Float    @default(5)
+  arrivalBufferMinutes Int      @default(15)
+  isActive             Boolean  @default(true)
+  isTemporarilyClosed  Boolean  @default(false)
+  closureReason        String?
+  isDemo               Boolean  @default(false)
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+
+  operators         User[]              @relation("AssignedOperators")
+  capacity          CentreCapacity?
+  slots             Slot[]
+  bookings          Booking[]
+  queueTokens       QueueToken[]
+  processingRecords ProcessingRecord[]
+  notifications     Notification[]
+  simulationEvents  SimulationEvent[]
+
+  @@index([district, state, isActive])
+}
+
+model CentreCapacity {
+  id                    Int               @id @default(autoincrement())
+  centreId              Int               @unique
+  centre                ProcurementCentre @relation(fields: [centreId], references: [id], onDelete: Cascade)
+  baselineDailyCapacity Int               @default(40)
+  machineCapacity       Int               @default(40)
+  labourCapacity        Int               @default(40)
+  storageCapacity       Int               @default(40)
+  transportCapacity     Int               @default(40)
+  effectiveCapacity     Int               @default(40)
+  limitingResource      ResourceType      @default(NONE)
+  speedMultiplier       Float             @default(1.0)
+  machineOperational    Boolean           @default(true)
+  updatedAt             DateTime          @updatedAt
+}
+
+model Slot {
+  id          Int               @id @default(autoincrement())
+  centreId    Int
+  centre      ProcurementCentre @relation(fields: [centreId], references: [id], onDelete: Cascade)
+  slotDate    String
+  startTime   String
+  endTime     String
+  maxBookings Int               @default(10)
+  bookedCount Int               @default(0)
+  isActive    Boolean           @default(true)
+  isDemo      Boolean           @default(false)
+  createdAt   DateTime          @default(now())
+  updatedAt   DateTime          @updatedAt
+
+  bookings Booking[]
+
+  @@unique([centreId, slotDate, startTime])
+  @@index([centreId, slotDate])
+}
+
+model Booking {
+  id                        Int               @id @default(autoincrement())
+  farmerId                  Int
+  farmer                    User              @relation(fields: [farmerId], references: [id], onDelete: Cascade)
+  centreId                  Int
+  centre                    ProcurementCentre @relation(fields: [centreId], references: [id], onDelete: Cascade)
+  slotId                    Int
+  slot                      Slot              @relation(fields: [slotId], references: [id], onDelete: Cascade)
+  bookingDate               String
+  cropType                  String            @default("Wheat")
+  estimatedQuantityQuintals Float             @default(10)
+  status                    BookingStatus     @default(CONFIRMED)
+  cancelledReason           String?
+  isDemo                    Boolean           @default(false)
+  createdAt                 DateTime          @default(now())
+  updatedAt                 DateTime          @updatedAt
+
+  queueToken     QueueToken?
+  trackingEvents ProcurementTracking[]
+  notifications  Notification[]
+
+  @@index([farmerId, bookingDate, status])
+  @@index([centreId, bookingDate, status])
+}
+
+model QueueToken {
+  id                     Int               @id @default(autoincrement())
+  bookingId              Int               @unique
+  booking                Booking           @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  centreId               Int
+  centre                 ProcurementCentre @relation(fields: [centreId], references: [id], onDelete: Cascade)
+  queueDate              String
+  tokenNumber            Int
+  tokenCode              String
+  status                 TokenStatus       @default(WAITING)
+  estimatedWaitMinutes   Int               @default(0)
+  recommendedArrivalTime String?
+  calledAt               DateTime?
+  startedAt              DateTime?
+  completedAt            DateTime?
+  isDemo                 Boolean           @default(false)
+  createdAt              DateTime          @default(now())
+  updatedAt              DateTime          @updatedAt
+
+  processingRecord ProcessingRecord?
+
+  @@unique([centreId, queueDate, tokenNumber])
+  @@index([centreId, queueDate, status])
+}
+
+model ProcessingRecord {
+  id              Int               @id @default(autoincrement())
+  tokenId         Int               @unique
+  token           QueueToken        @relation(fields: [tokenId], references: [id], onDelete: Cascade)
+  centreId        Int
+  centre          ProcurementCentre @relation(fields: [centreId], references: [id], onDelete: Cascade)
+  operatorId      Int
+  operator        User              @relation(fields: [operatorId], references: [id], onDelete: Restrict)
+  startedAt       DateTime
+  completedAt     DateTime
+  durationMinutes Float
+  notes           String?
+  isDemo          Boolean           @default(false)
+  createdAt       DateTime          @default(now())
+
+  @@index([centreId, createdAt])
+}
+
+model ProcurementTracking {
+  id          Int              @id @default(autoincrement())
+  bookingId   Int
+  booking     Booking          @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  stage       ProcurementStage
+  status      StageStatus
+  notes       String?
+  updatedById Int?
+  updatedBy   User?            @relation(fields: [updatedById], references: [id], onDelete: SetNull)
+  isDemo      Boolean          @default(false)
+  createdAt   DateTime         @default(now())
+
+  @@index([bookingId, createdAt])
+}
+
+model Notification {
+  id        Int                @id @default(autoincrement())
+  userId    Int
+  user      User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  bookingId Int?
+  booking   Booking?           @relation(fields: [bookingId], references: [id], onDelete: SetNull)
+  centreId  Int?
+  centre    ProcurementCentre? @relation(fields: [centreId], references: [id], onDelete: SetNull)
+  type      NotificationType
+  title     String
+  message   String
+  isRead    Boolean            @default(false)
+  isDemo    Boolean            @default(false)
+  createdAt DateTime           @default(now())
+
+  @@index([userId, isRead, createdAt])
+}
+
+model SimulationEvent {
+  id            Int                 @id @default(autoincrement())
+  centreId      Int
+  centre        ProcurementCentre   @relation(fields: [centreId], references: [id], onDelete: Cascade)
+  triggeredById Int
+  triggeredBy   User                @relation(fields: [triggeredById], references: [id], onDelete: Restrict)
+  eventType     SimulationEventType
+  description   String
+  previousState Json
+  newState      Json
+  isSimulated   Boolean             @default(true)
+  isDemo        Boolean             @default(false)
+  createdAt     DateTime            @default(now())
+
+  @@index([centreId, createdAt])
+}
+
+model AuditLog {
+  id         Int      @id @default(autoincrement())
+  userId     Int?
+  user       User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  role       String
+  action     String
+  entityType String
+  entityId   String?
+  details    Json?
+  isDemo     Boolean  @default(false)
+  createdAt  DateTime @default(now())
+
+  @@index([entityType, createdAt])
+}

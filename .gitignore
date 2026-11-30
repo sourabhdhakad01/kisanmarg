@@ -1,0 +1,21 @@
+# Dependencies (never commit installed packages)
+node_modules/
+
+# Environment variables & secrets (NEVER commit real passwords or JWT secrets)
+.env
+.env.local
+.env.*.local
+
+# Production build outputs
+dist/
+build/
+
+# Logs
+logs/
+*.log
+npm-debug.log*
+
+# OS & Editor temporary files
+.DS_Store
+Thumbs.db
+*.swp
