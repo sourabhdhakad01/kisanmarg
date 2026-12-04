@@ -11,10 +11,12 @@ import {
   ExternalLink,
 } from 'lucide-react';
 import api from '../../api/client';
+import { useLanguage } from '../../context/LanguageContext';
 import Navbar from '../../components/Navbar';
 import { formatTimestamp } from '../../utils/formatters';
 
 export default function AdminDashboard() {
+  const { t } = useLanguage();
   const [stats, setStats] = useState(null);
   const [users, setUsers] = useState([]);
   const [feedback, setFeedback] = useState({ type: '', text: '' });
@@ -46,6 +48,10 @@ export default function AdminDashboard() {
 
   // Edit capacity inline modal
   const [editingCentre, setEditingCentre] = useState(null);
+
+  // Reset demo confirmation modal
+  const [showResetConfirm, setShowResetConfirm] = useState(false);
+  const [resettingDemo, setResettingDemo] = useState(false);
 
   const loadAll = useCallback(async () => {
     setSyncing(true);
@@ -95,7 +101,7 @@ export default function AdminDashboard() {
       });
       loadAll();
     } catch (err) {
-      setFeedback({ type: 'error', text: err.response?.data?.message || 'Failed to create centre.' });
+      setFeedback({ type: 'error', text: err.response?.data?.message || t('admin.createCentreErr') });
     }
   };
 
@@ -105,7 +111,7 @@ export default function AdminDashboard() {
       setFeedback({ type: 'success', text: res.data.message });
       loadAll();
     } catch (err) {
-      setFeedback({ type: 'error', text: err.response?.data?.message || 'Failed to update centre.' });
+      setFeedback({ type: 'error', text: err.response?.data?.message || t('admin.updateCentreErr') });
     }
   };
 
@@ -128,26 +134,31 @@ export default function AdminDashboard() {
       setEditingCentre(null);
       loadAll();
     } catch (err) {
-      setFeedback({ type: 'error', text: err.response?.data?.message || 'Failed to save changes.' });
+      setFeedback({ type: 'error', text: err.response?.data?.message || t('admin.saveChangesErr') });
     }
   };
 
   const openEditCentre = async (centreId) => {
-    const res = await api.get(`/centres/${centreId}`);
-    const c = res.data.centre;
-    setEditingCentre({
-      id: c.id,
-      name: c.name,
-      openTime: c.openTime,
-      closeTime: c.closeTime,
-      dailyCapacity: c.dailyCapacity,
-      machineCapacity: c.capacity.machineCapacity,
-      labourCapacity: c.capacity.labourCapacity,
-      storageCapacity: c.capacity.storageCapacity,
-      transportCapacity: c.capacity.transportCapacity,
-      defaultAvgMinutes: c.defaultAvgMinutes,
-      arrivalBufferMinutes: c.arrivalBufferMinutes,
-    });
+    setFeedback({ type: '', text: '' });
+    try {
+      const res = await api.get(`/centres/${centreId}`);
+      const c = res.data.centre;
+      setEditingCentre({
+        id: c.id,
+        name: c.name,
+        openTime: c.openTime,
+        closeTime: c.closeTime,
+        dailyCapacity: c.dailyCapacity,
+        machineCapacity: c.capacity.machineCapacity,
+        labourCapacity: c.capacity.labourCapacity,
+        storageCapacity: c.capacity.storageCapacity,
+        transportCapacity: c.capacity.transportCapacity,
+        defaultAvgMinutes: c.defaultAvgMinutes,
+        arrivalBufferMinutes: c.arrivalBufferMinutes,
+      });
+    } catch (err) {
+      setFeedback({ type: 'error', text: err.response?.data?.message || t('admin.updateCentreErr') });
+    }
   };
 
   const handleCreateStaff = async (e) => {
@@ -162,7 +173,7 @@ export default function AdminDashboard() {
       setNewStaff((prev) => ({ ...prev, fullName: '', phone: '', password: '' }));
       loadAll();
     } catch (err) {
-      setFeedback({ type: 'error', text: err.response?.data?.message || 'Failed to create staff.' });
+      setFeedback({ type: 'error', text: err.response?.data?.message || t('admin.createStaffErr') });
     }
   };
 
@@ -172,18 +183,23 @@ export default function AdminDashboard() {
       setFeedback({ type: 'success', text: res.data.message });
       loadAll();
     } catch (err) {
-      setFeedback({ type: 'error', text: err.response?.data?.message || 'Failed to update user.' });
+      setFeedback({ type: 'error', text: err.response?.data?.message || t('admin.updateUserErr') });
     }
   };
 
   const handleResetDemo = async () => {
+    if (resettingDemo) return;
+    setResettingDemo(true);
     setFeedback({ type: '', text: '' });
     try {
       const res = await api.post('/admin/demo/reset');
+      setShowResetConfirm(false);
       setFeedback({ type: 'success', text: res.data.message });
-      loadAll();
+      await loadAll();
     } catch (err) {
-      setFeedback({ type: 'error', text: err.response?.data?.message || 'Demo reset failed.' });
+      setFeedback({ type: 'error', text: err.response?.data?.message || t('admin.demoResetErr') });
+    } finally {
+      setResettingDemo(false);
     }
   };
 
@@ -199,9 +215,9 @@ export default function AdminDashboard() {
       <main className="max-w-7xl mx-auto px-4 sm:px-6 py-6 space-y-6">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
           <div>
-            <h1 className="text-2xl font-bold text-slate-900">Administrator Dashboard</h1>
+            <h1 className="text-2xl font-bold text-slate-900">{t('admin.title')}</h1>
             <p className="text-xs text-slate-500">
-              System-wide procurement analytics, centre capacity controls, user access, and audit logs
+              {t('admin.subtitle')}
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
@@ -210,16 +226,17 @@ export default function AdminDashboard() {
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700"
             >
               <ExternalLink className="w-3.5 h-3.5" />
-              Open Operator Console
+              {t('admin.openOperatorConsole')}
             </Link>
             <button
               type="button"
-              onClick={handleResetDemo}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-purple-600 hover:bg-purple-700 text-white text-xs font-semibold"
-              title="Safely resets ONLY demo records (isDemo=true); keeps real users intact"
+              disabled={resettingDemo}
+              onClick={() => setShowResetConfirm(true)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-purple-600 hover:bg-purple-700 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-semibold"
+              title={t('admin.resetTooltip')}
             >
-              <RotateCcw className="w-3.5 h-3.5" />
-              Reset Demo Data Safely
+              <RotateCcw className={`w-3.5 h-3.5 ${resettingDemo ? 'animate-spin' : ''}`} />
+              {resettingDemo ? t('admin.resettingBtn') : t('admin.resetBtn')}
             </button>
           </div>
         </div>
@@ -239,11 +256,11 @@ export default function AdminDashboard() {
         {/* KPI Cards */}
         <section className="grid grid-cols-2 sm:grid-cols-5 gap-4">
           {[
-            { label: 'Total Farmers', value: summary.totalFarmers ?? 0 },
-            { label: 'Total Centres', value: summary.totalCentres ?? 0 },
-            { label: 'Total Bookings', value: summary.totalBookings ?? 0 },
-            { label: 'Active Queues Today', value: summary.activeQueues ?? 0 },
-            { label: 'Completed Procurements', value: summary.completedProcurements ?? 0 },
+            { label: t('admin.kpiFarmers'), value: summary.totalFarmers ?? 0 },
+            { label: t('admin.kpiCentres'), value: summary.totalCentres ?? 0 },
+            { label: t('admin.kpiBookings'), value: summary.totalBookings ?? 0 },
+            { label: t('admin.kpiActiveQueues'), value: summary.activeQueues ?? 0 },
+            { label: t('admin.kpiCompleted'), value: summary.completedProcurements ?? 0 },
           ].map((kpi) => (
             <div key={kpi.label} className="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
               <div className="text-xs text-slate-500">{kpi.label}</div>
@@ -258,7 +275,7 @@ export default function AdminDashboard() {
             <div className="flex items-center gap-2">
               <BarChart3 className="w-5 h-5 text-emerald-600" />
               <h2 className="text-base font-bold text-slate-900">
-                Centre-wise Capacity & Booking Analytics
+                {t('admin.analyticsTitle')}
               </h2>
             </div>
 
@@ -275,14 +292,14 @@ export default function AdminDashboard() {
                         {cs.name} ({cs.code})
                       </span>
                       <span className="text-slate-600">
-                        Waiting: <strong>{cs.todayWaiting}</strong> • Completed Today:{' '}
-                        <strong>{cs.todayCompleted}</strong> • Avg Time:{' '}
-                        <strong>{cs.avgProcessingMinutes} min</strong>
+                        {t('admin.waiting')} <strong>{cs.todayWaiting}</strong> • {t('admin.completedToday')}{' '}
+                        <strong>{cs.todayCompleted}</strong> • {t('admin.avgTime')}{' '}
+                        <strong>{cs.avgProcessingMinutes} {t('operator.min')}</strong>
                       </span>
                     </div>
                     <div className="flex items-center gap-3 text-xs">
                       <span className="w-36 text-slate-500 shrink-0">
-                        Effective Cap: {cs.effectiveCapacity}/{cs.dailyCapacity}
+                        {t('admin.effCapShort')} {cs.effectiveCapacity}/{cs.dailyCapacity}
                       </span>
                       <div className="flex-1 h-2.5 bg-slate-200 rounded-full overflow-hidden">
                         <div
@@ -300,11 +317,11 @@ export default function AdminDashboard() {
 
             {bookingStats.length > 0 && (
               <div className="pt-2 border-t border-slate-100 space-y-2">
-                <div className="text-xs font-bold text-slate-700">Booking Status Distribution</div>
+                <div className="text-xs font-bold text-slate-700">{t('admin.bookingDistTitle')}</div>
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                   {bookingStats.map((bs) => (
                     <div key={bs.status} className="p-2.5 rounded-xl bg-slate-50 border border-slate-200">
-                      <div className="text-[11px] font-semibold text-slate-600">{bs.status}</div>
+                      <div className="text-[11px] font-semibold text-slate-600">{t(`status.${bs.status}`)}</div>
                       <div className="text-lg font-bold text-slate-900">{bs.count}</div>
                       <div className="w-full h-1.5 bg-slate-200 rounded-full mt-1">
                         <div
@@ -323,7 +340,7 @@ export default function AdminDashboard() {
           <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 space-y-3">
             <div className="flex items-center gap-2">
               <AlertTriangle className="w-5 h-5 text-amber-600" />
-              <h2 className="text-base font-bold text-slate-900">Capacity Warnings</h2>
+              <h2 className="text-base font-bold text-slate-900">{t('admin.warningsTitle')}</h2>
             </div>
             {stats?.capacityWarnings?.length ? (
               <div className="space-y-2">
@@ -336,7 +353,7 @@ export default function AdminDashboard() {
               </div>
             ) : (
               <p className="text-xs text-emerald-700 bg-emerald-50 p-3 rounded-xl border border-emerald-200">
-                All procurement centres are operating at full baseline capacity.
+                {t('admin.allNormalCap')}
               </p>
             )}
           </div>
@@ -346,19 +363,19 @@ export default function AdminDashboard() {
         <section className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 space-y-5">
           <div className="flex items-center gap-2">
             <Building2 className="w-5 h-5 text-emerald-600" />
-            <h2 className="text-lg font-bold text-slate-900">Procurement Centre Management</h2>
+            <h2 className="text-lg font-bold text-slate-900">{t('admin.centreMgmtTitle')}</h2>
           </div>
 
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead className="bg-slate-50 text-slate-600 border-y border-slate-200">
                 <tr>
-                  <th className="py-2.5 px-3">Centre</th>
-                  <th className="py-2.5 px-3">Location</th>
-                  <th className="py-2.5 px-3">Effective Cap</th>
-                  <th className="py-2.5 px-3">Limiting Resource</th>
-                  <th className="py-2.5 px-3">Status</th>
-                  <th className="py-2.5 px-3">Actions</th>
+                  <th className="py-2.5 px-3">{t('admin.colCentre')}</th>
+                  <th className="py-2.5 px-3">{t('admin.colLocation')}</th>
+                  <th className="py-2.5 px-3">{t('admin.colEffCap')}</th>
+                  <th className="py-2.5 px-3">{t('admin.colLimiting')}</th>
+                  <th className="py-2.5 px-3">{t('admin.colStatus')}</th>
+                  <th className="py-2.5 px-3">{t('admin.colActions')}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -382,7 +399,7 @@ export default function AdminDashboard() {
                             : 'bg-slate-100 text-slate-600'
                         }`}
                       >
-                        {c.isActive ? 'Active' : 'Inactive'}
+                        {c.isActive ? t('admin.active') : t('admin.inactive')}
                       </span>
                     </td>
                     <td className="py-2.5 px-3 flex gap-3">
@@ -391,14 +408,14 @@ export default function AdminDashboard() {
                         onClick={() => openEditCentre(c.id)}
                         className="text-emerald-700 font-semibold hover:underline"
                       >
-                        Edit Capacity/Hours
+                        {t('admin.editCapHours')}
                       </button>
                       <button
                         type="button"
                         onClick={() => handleToggleCentreActive(c)}
                         className="text-slate-600 font-semibold hover:underline"
                       >
-                        {c.isActive ? 'Deactivate' : 'Activate'}
+                        {c.isActive ? t('admin.deactivate') : t('admin.activate')}
                       </button>
                     </td>
                   </tr>
@@ -414,26 +431,26 @@ export default function AdminDashboard() {
             >
               <div className="flex items-center justify-between">
                 <h3 className="text-sm font-bold text-slate-900">
-                  Edit Centre: {editingCentre.name}
+                  {t('admin.editCentreTitle', { name: editingCentre.name })}
                 </h3>
                 <button
                   type="button"
                   onClick={() => setEditingCentre(null)}
                   className="text-xs text-slate-500 hover:underline"
                 >
-                  Close
+                  {t('admin.close')}
                 </button>
               </div>
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
                 {[
-                  ['openTime', 'Open Time', 'text'],
-                  ['closeTime', 'Close Time', 'text'],
-                  ['dailyCapacity', 'Daily Capacity', 'number'],
-                  ['machineCapacity', 'Machine Cap', 'number'],
-                  ['labourCapacity', 'Labour Cap', 'number'],
-                  ['storageCapacity', 'Storage Cap', 'number'],
-                  ['transportCapacity', 'Transport Cap', 'number'],
-                  ['defaultAvgMinutes', 'Fallback Avg (min)', 'number'],
+                  ['openTime', t('admin.openTime'), 'text'],
+                  ['closeTime', t('admin.closeTime'), 'text'],
+                  ['dailyCapacity', t('admin.dailyCapacity'), 'number'],
+                  ['machineCapacity', t('admin.machineCap'), 'number'],
+                  ['labourCapacity', t('admin.labourCap'), 'number'],
+                  ['storageCapacity', t('admin.storageCap'), 'number'],
+                  ['transportCapacity', t('admin.transportCap'), 'number'],
+                  ['defaultAvgMinutes', t('admin.fallbackAvg'), 'number'],
                 ].map(([field, label, type]) => (
                   <div key={field}>
                     <label className="block font-semibold text-slate-700 mb-1">{label}</label>
@@ -452,7 +469,7 @@ export default function AdminDashboard() {
                 type="submit"
                 className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold"
               >
-                Save Capacity & Recalculate ETAs
+                {t('admin.saveCapBtn')}
               </button>
             </form>
           )}
@@ -461,39 +478,39 @@ export default function AdminDashboard() {
           <form onSubmit={handleCreateCentre} className="pt-4 border-t border-slate-100 space-y-3">
             <div className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
               <Plus className="w-4 h-4 text-emerald-600" />
-              Create New Procurement Centre
+              {t('admin.createCentreTitle')}
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-6 gap-3 text-xs">
               <input
-                placeholder="Centre Name *"
+                placeholder={t('admin.centreNamePh')}
                 required
                 value={newCentre.name}
                 onChange={(e) => setNewCentre((p) => ({ ...p, name: e.target.value }))}
                 className="px-3 py-2 rounded-xl border border-slate-300"
               />
               <input
-                placeholder="Code (e.g. KC-BPL-03) *"
+                placeholder={t('admin.codePh')}
                 required
                 value={newCentre.code}
                 onChange={(e) => setNewCentre((p) => ({ ...p, code: e.target.value }))}
                 className="px-3 py-2 rounded-xl border border-slate-300"
               />
               <input
-                placeholder="Village *"
+                placeholder={t('admin.villagePh')}
                 required
                 value={newCentre.village}
                 onChange={(e) => setNewCentre((p) => ({ ...p, village: e.target.value }))}
                 className="px-3 py-2 rounded-xl border border-slate-300"
               />
               <input
-                placeholder="District *"
+                placeholder={t('admin.districtPh')}
                 required
                 value={newCentre.district}
                 onChange={(e) => setNewCentre((p) => ({ ...p, district: e.target.value }))}
                 className="px-3 py-2 rounded-xl border border-slate-300"
               />
               <input
-                placeholder="State *"
+                placeholder={t('admin.statePh')}
                 required
                 value={newCentre.state}
                 onChange={(e) => setNewCentre((p) => ({ ...p, state: e.target.value }))}
@@ -501,7 +518,7 @@ export default function AdminDashboard() {
               />
               <input
                 type="number"
-                placeholder="Daily Cap *"
+                placeholder={t('admin.dailyCapPh')}
                 required
                 min="1"
                 value={newCentre.dailyCapacity}
@@ -513,7 +530,7 @@ export default function AdminDashboard() {
               type="submit"
               className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold"
             >
-              Add Procurement Centre
+              {t('admin.addCentreBtn')}
             </button>
           </form>
         </section>
@@ -522,19 +539,19 @@ export default function AdminDashboard() {
         <section className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 space-y-5">
           <div className="flex items-center gap-2">
             <Users className="w-5 h-5 text-emerald-600" />
-            <h2 className="text-lg font-bold text-slate-900">User & Operator Management</h2>
+            <h2 className="text-lg font-bold text-slate-900">{t('admin.userMgmtTitle')}</h2>
           </div>
 
           <form onSubmit={handleCreateStaff} className="grid grid-cols-1 sm:grid-cols-6 gap-3 text-xs">
             <input
-              placeholder="Staff Full Name *"
+              placeholder={t('admin.staffNamePh')}
               required
               value={newStaff.fullName}
               onChange={(e) => setNewStaff((p) => ({ ...p, fullName: e.target.value }))}
               className="px-3 py-2 rounded-xl border border-slate-300"
             />
             <input
-              placeholder="Phone *"
+              placeholder={t('admin.phonePh')}
               required
               value={newStaff.phone}
               onChange={(e) => setNewStaff((p) => ({ ...p, phone: e.target.value }))}
@@ -542,7 +559,7 @@ export default function AdminDashboard() {
             />
             <input
               type="password"
-              placeholder="Password *"
+              placeholder={t('admin.passwordPh')}
               required
               minLength={6}
               value={newStaff.password}
@@ -573,7 +590,7 @@ export default function AdminDashboard() {
               type="submit"
               className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-semibold"
             >
-              Create Staff
+              {t('admin.createStaffBtn')}
             </button>
           </form>
 
@@ -581,12 +598,12 @@ export default function AdminDashboard() {
             <table className="w-full text-left text-xs">
               <thead className="bg-slate-50 text-slate-600 border-y border-slate-200 sticky top-0">
                 <tr>
-                  <th className="py-2 px-3">Name</th>
-                  <th className="py-2 px-3">Phone</th>
-                  <th className="py-2 px-3">Role</th>
-                  <th className="py-2 px-3">Centre / Village</th>
-                  <th className="py-2 px-3">Status</th>
-                  <th className="py-2 px-3">Action</th>
+                  <th className="py-2 px-3">{t('admin.colName')}</th>
+                  <th className="py-2 px-3">{t('admin.colPhone')}</th>
+                  <th className="py-2 px-3">{t('admin.colRole')}</th>
+                  <th className="py-2 px-3">{t('admin.colCentreVillage')}</th>
+                  <th className="py-2 px-3">{t('admin.colStatus')}</th>
+                  <th className="py-2 px-3">{t('admin.colActions')}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -606,16 +623,16 @@ export default function AdminDashboard() {
                       {u.assignedCentre?.name ||
                         (u.farmerProfile
                           ? `${u.farmerProfile.village}, ${u.farmerProfile.district}`
-                          : 'System-wide')}
+                          : t('admin.systemWide'))}
                     </td>
-                    <td className="py-2 px-3">{u.isActive ? 'Active' : 'Inactive'}</td>
+                    <td className="py-2 px-3">{u.isActive ? t('admin.active') : t('admin.inactive')}</td>
                     <td className="py-2 px-3">
                       <button
                         type="button"
                         onClick={() => handleToggleUser(u.id)}
                         className="text-emerald-700 font-semibold hover:underline"
                       >
-                        {u.isActive ? 'Deactivate' : 'Activate'}
+                        {u.isActive ? t('admin.deactivate') : t('admin.activate')}
                       </button>
                     </td>
                   </tr>
@@ -629,17 +646,17 @@ export default function AdminDashboard() {
         <section className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 space-y-3">
           <div className="flex items-center gap-2">
             <ShieldCheck className="w-5 h-5 text-emerald-600" />
-            <h2 className="text-base font-bold text-slate-900">System Audit Logs (Latest 30)</h2>
+            <h2 className="text-base font-bold text-slate-900">{t('admin.auditLogsTitle')}</h2>
           </div>
           <div className="overflow-x-auto max-h-72 overflow-y-auto">
             <table className="w-full text-left text-xs">
               <thead className="bg-slate-50 text-slate-600 border-y border-slate-200 sticky top-0">
                 <tr>
-                  <th className="py-2 px-3">Time</th>
-                  <th className="py-2 px-3">Actor</th>
-                  <th className="py-2 px-3">Action</th>
-                  <th className="py-2 px-3">Entity</th>
-                  <th className="py-2 px-3">Details</th>
+                  <th className="py-2 px-3">{t('admin.colTime')}</th>
+                  <th className="py-2 px-3">{t('admin.colActor')}</th>
+                  <th className="py-2 px-3">{t('admin.colAction')}</th>
+                  <th className="py-2 px-3">{t('admin.colEntity')}</th>
+                  <th className="py-2 px-3">{t('admin.colDetails')}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -649,7 +666,7 @@ export default function AdminDashboard() {
                       {formatTimestamp(log.createdAt)}
                     </td>
                     <td className="py-2 px-3">
-                      {log.user?.fullName || 'System'} ({log.role})
+                      {log.user?.fullName || t('admin.systemActor')} ({log.role})
                     </td>
                     <td className="py-2 px-3 font-semibold text-slate-800">{log.action}</td>
                     <td className="py-2 px-3">
@@ -665,6 +682,49 @@ export default function AdminDashboard() {
           </div>
         </section>
       </main>
+
+      {showResetConfirm && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-xl max-w-md w-full p-6 space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="p-2 rounded-xl bg-purple-100 text-purple-700 shrink-0">
+                <AlertTriangle className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-base font-bold text-slate-900">
+                  {t('admin.resetModalTitle')}
+                </h3>
+                <p className="text-xs text-slate-600 mt-1">
+                  {t('admin.resetModalBody')}
+                </p>
+                <p className="text-xs text-emerald-700 font-semibold mt-2">
+                  {t('admin.resetModalSafe')}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={resettingDemo}
+                onClick={() => setShowResetConfirm(false)}
+                className="px-4 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 disabled:opacity-50"
+              >
+                {t('admin.cancel')}
+              </button>
+              <button
+                type="button"
+                disabled={resettingDemo}
+                onClick={handleResetDemo}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-purple-600 hover:bg-purple-700 disabled:opacity-50 text-white text-xs font-semibold"
+              >
+                <RotateCcw className={`w-3.5 h-3.5 ${resettingDemo ? 'animate-spin' : ''}`} />
+                {resettingDemo ? t('admin.resettingShort') : t('admin.confirmResetBtn')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

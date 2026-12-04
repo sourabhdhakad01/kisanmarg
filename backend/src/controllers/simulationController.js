@@ -29,8 +29,7 @@ async function triggerSimulation(req, res, next) {
 
     if (
       req.user.role === 'OPERATOR' &&
-      req.user.assignedCentreId &&
-      req.user.assignedCentreId !== centreId
+      (!req.user.assignedCentreId || req.user.assignedCentreId !== centreId)
     ) {
       throw new AppError('Operators can only run simulations on their assigned centre.', 403);
     }

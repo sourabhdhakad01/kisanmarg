@@ -15,4 +15,16 @@ function validateBody(schema) {
   };
 }
 
-module.exports = { validateBody };
+function parsePositiveIntId(rawValue, label = 'ID') {
+  const str = String(rawValue ?? '').trim();
+  if (!/^\d+$/.test(str)) {
+    throw new AppError(`Invalid ${label}.`, 400);
+  }
+  const num = Number(str);
+  if (!Number.isSafeInteger(num) || num <= 0) {
+    throw new AppError(`Invalid ${label}.`, 400);
+  }
+  return num;
+}
+
+module.exports = { validateBody, parsePositiveIntId };

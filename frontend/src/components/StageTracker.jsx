@@ -1,7 +1,9 @@
 import { CheckCircle2, Circle, Clock } from 'lucide-react';
 import { PROCUREMENT_STAGES, formatTimestamp } from '../utils/formatters';
+import { useLanguage } from '../context/LanguageContext';
 
 export default function StageTracker({ trackingEvents = [] }) {
+  const { t } = useLanguage();
   // Determine latest status for each of the 5 procurement stages
   const stageState = {};
   for (const st of PROCUREMENT_STAGES) {
@@ -33,7 +35,7 @@ export default function StageTracker({ trackingEvents = [] }) {
             >
               <div className="flex items-center justify-between mb-1">
                 <span className="text-[11px] font-bold uppercase tracking-wider">
-                  Step {idx + 1}
+                  {t('stages.step', { num: idx + 1 })}
                 </span>
                 {isDone ? (
                   <CheckCircle2 className="w-4 h-4 text-emerald-600" />
@@ -43,8 +45,8 @@ export default function StageTracker({ trackingEvents = [] }) {
                   <Circle className="w-4 h-4 text-slate-300" />
                 )}
               </div>
-              <div className="text-xs font-semibold">{stage.label}</div>
-              <div className="text-[11px] mt-0.5 capitalize">{info.status.replace('_', ' ').toLowerCase()}</div>
+              <div className="text-xs font-semibold">{t(`stages.${stage.key}`)}</div>
+              <div className="text-[11px] mt-0.5">{t(`status.${info.status}`)}</div>
             </div>
           );
         })}
@@ -53,7 +55,7 @@ export default function StageTracker({ trackingEvents = [] }) {
       {trackingEvents.length > 0 && (
         <div className="bg-slate-50 rounded-xl border border-slate-200 p-3">
           <div className="text-xs font-semibold text-slate-700 mb-2">
-            Timestamped Stage History
+            {t('stages.historyTitle')}
           </div>
           <div className="space-y-1.5 max-h-40 overflow-y-auto pr-1">
             {[...trackingEvents].reverse().map((ev) => (
@@ -63,7 +65,7 @@ export default function StageTracker({ trackingEvents = [] }) {
               >
                 <div>
                   <span className="font-semibold text-slate-800">
-                    {ev.stage.replace('_', ' ')} ({ev.status})
+                    {t(`stages.${ev.stage}`)} ({t(`status.${ev.status}`)})
                   </span>
                   {ev.notes && <span className="text-slate-600"> — {ev.notes}</span>}
                 </div>

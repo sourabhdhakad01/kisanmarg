@@ -30,6 +30,13 @@ function errorHandler(err, req, res, _next) {
     });
   }
 
+  if (err && err.code === 'P2003') {
+    return res.status(400).json({
+      success: false,
+      message: 'Invalid reference to a related record.',
+    });
+  }
+
   console.error('Unhandled error:', err);
   return res.status(500).json({
     success: false,

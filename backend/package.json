@@ -1,7 +1,7 @@
 {
-  "name": "kisansathi-backend",
+  "name": "kisanmarg-backend",
   "version": "1.0.0",
-  "description": "KisanSathi Live Procurement Orchestration System - Backend API",
+  "description": "KisanMarg Agricultural Procurement Management and Smart Queue System - Backend API",
   "main": "src/server.js",
   "scripts": {
     "dev": "nodemon src/server.js",

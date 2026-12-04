@@ -15,20 +15,30 @@ function computeAverageProcessingMinutes({
   fallbackMinutes = 5,
   minRecordsRequired = MIN_HISTORICAL_RECORDS,
 }) {
-  if (records.length >= minRecordsRequired) {
-    const sum = records.reduce((acc, r) => acc + Number(r.durationMinutes || 0), 0);
-    const avg = Math.max(1, Number((sum / records.length).toFixed(2)));
+  const safeRecords = Array.isArray(records)
+    ? records.filter((r) => {
+        const dur = Number(r?.durationMinutes);
+        return Number.isFinite(dur) && dur > 0;
+      })
+    : [];
+
+  if (safeRecords.length >= minRecordsRequired) {
+    const sum = safeRecords.reduce((acc, r) => acc + Number(r.durationMinutes), 0);
+    const avg = Math.max(1, Number((sum / safeRecords.length).toFixed(2)));
     return {
       avgMinutes: avg,
       source: 'HISTORICAL_ROLLING',
-      sampleCount: records.length,
+      sampleCount: safeRecords.length,
     };
   }
 
+  const parsedFallback = Number(fallbackMinutes);
+  const safeFallback = Number.isFinite(parsedFallback) && parsedFallback > 0 ? parsedFallback : 5;
+
   return {
-    avgMinutes: Math.max(1, Number(fallbackMinutes || 5)),
+    avgMinutes: Math.max(1, safeFallback),
     source: 'CONFIGURED_FALLBACK',
-    sampleCount: records.length,
+    sampleCount: safeRecords.length,
   };
 }
 
@@ -42,13 +52,54 @@ function computeAdjustedProcessingMinutes({
   baselineCapacity = 40,
   effectiveCapacity = 40,
 }) {
-  if (effectiveCapacity <= 0) {
+  const safeEffective = Number(effectiveCapacity);
+  if (!Number.isFinite(safeEffective) || safeEffective <= 0) {
     return null; // Centre effectively halted
   }
 
-  const safeSpeed = Math.max(0.2, Number(speedMultiplier || 1.0));
-  const capacityFactor = Math.max(1, Number(baselineCapacity || 40) / Number(effectiveCapacity));
-  return Number(((baseAvgMinutes / safeSpeed) * capacityFactor).toFixed(2));
+  const parsedBase = Number(baseAvgMinutes);
+  const safeBase = Math.max(1, Number.isFinite(parsedBase) && parsedBase > 0 ? parsedBase : 5);
+  const parsedSpeed = Number(speedMultiplier);
+  const safeSpeed = Math.max(0.2, Number.isFinite(parsedSpeed) && parsedSpeed > 0 ? parsedSpeed : 1.0);
+  const parsedBaseline = Number(baselineCapacity);
+  const safeBaseline = Math.max(1, Number.isFinite(parsedBaseline) && parsedBaseline > 0 ? parsedBaseline : 40);
+
+  const capacityFactor = Math.max(1, safeBaseline / safeEffective);
+  return Number(((safeBase / safeSpeed) * capacityFactor).toFixed(2));
+}
+
+function sortQueueTokensDeterministically(tokens = []) {
+  const statusPriority = { PROCESSING: 0, CALLED: 1, WAITING: 2 };
+  return [...tokens].sort((a, b) => {
+    const pa = statusPriority[a.status] ?? 99;
+    const pb = statusPriority[b.status] ?? 99;
+    if (pa !== pb) return pa - pb;
+    return Number(a.tokenNumber || 0) - Number(b.tokenNumber || 0);
+  });
+}
+
+/**
+ * Calculates how many eligible farmers are waiting ahead of targetToken.
+ * PROCESSING, COMPLETED, and CANCELLED tokens are never counted as waiting ahead.
+ * CALLED tokens are ordered ahead of WAITING tokens, then by tokenNumber ascending.
+ */
+function calculateFarmersAhead(tokens = [], targetToken) {
+  if (!targetToken || !Array.isArray(tokens) || tokens.length === 0) {
+    return 0;
+  }
+  if (!['WAITING', 'CALLED'].includes(targetToken.status)) {
+    return 0;
+  }
+
+  const orderedEligible = sortQueueTokensDeterministically(
+    tokens.filter((t) => t.status === 'CALLED' || t.status === 'WAITING')
+  );
+
+  const idx = orderedEligible.findIndex((t) =>
+    targetToken.id !== undefined ? t.id === targetToken.id : t.tokenNumber === targetToken.tokenNumber
+  );
+
+  return idx > 0 ? idx : 0;
 }
 
 function buildEtaSnapshot({
@@ -61,10 +112,12 @@ function buildEtaSnapshot({
   slotStartTime,
   now = new Date(),
 }) {
+  const safeFarmersAhead = Math.max(0, Number.isFinite(Number(farmersAhead)) ? Number(farmersAhead) : 0);
+
   if (centre.isTemporarilyClosed || adjustedAvgMinutes === null) {
     return {
       isPaused: true,
-      farmersAhead,
+      farmersAhead: safeFarmersAhead,
       estimatedWaitMinutes: 0,
       recommendedArrivalTime: 'Paused — Centre Temporarily Closed / Zero Capacity',
       formulaText: centre.isTemporarilyClosed
@@ -73,7 +126,7 @@ function buildEtaSnapshot({
     };
   }
 
-  const estimatedWaitMinutes = Math.round(farmersAhead * adjustedAvgMinutes);
+  const estimatedWaitMinutes = Math.max(0, Math.round(safeFarmersAhead * adjustedAvgMinutes));
   const arrival = computeRecommendedArrival({
     queueDate,
     slotStartTime,
@@ -96,13 +149,13 @@ function buildEtaSnapshot({
         }.`
       : '';
 
-  const formulaText = `ETA = ${farmersAhead} farmers ahead × ${adjustedAvgMinutes} min/farmer = ${estimatedWaitMinutes} min (using ${sourceLabel}).${factorNote} Arrival includes ${
+  const formulaText = `ETA = ${safeFarmersAhead} farmers ahead × ${adjustedAvgMinutes} min/farmer = ${estimatedWaitMinutes} min (using ${sourceLabel}).${factorNote} Arrival includes ${
     centre.arrivalBufferMinutes ?? 15
   } min buffer within ${centre.openTime}–${centre.closeTime}.`;
 
   return {
     isPaused: false,
-    farmersAhead,
+    farmersAhead: safeFarmersAhead,
     adjustedAvgMinutes,
     estimatedWaitMinutes,
     recommendedArrivalTime: arrival.display,
@@ -174,13 +227,12 @@ async function recalculateCentreQueueEtas(
     orderBy: { tokenNumber: 'asc' },
   });
 
+  const orderedActiveTokens = sortQueueTokensDeterministically(activeTokens);
   const now = new Date();
   const updatedTokens = [];
 
-  for (let i = 0; i < activeTokens.length; i += 1) {
-    const token = activeTokens[i];
-    // PROCESSING farmer has 0 ahead; CALLED/WAITING count active tokens strictly ahead of them
-    const farmersAhead = token.status === 'PROCESSING' ? 0 : i;
+  for (const token of orderedActiveTokens) {
+    const farmersAhead = calculateFarmersAhead(orderedActiveTokens, token);
 
     const eta = buildEtaSnapshot({
       farmersAhead,
@@ -241,6 +293,8 @@ module.exports = {
   MIN_HISTORICAL_RECORDS,
   computeAverageProcessingMinutes,
   computeAdjustedProcessingMinutes,
+  sortQueueTokensDeterministically,
+  calculateFarmersAhead,
   buildEtaSnapshot,
   recalculateCentreQueueEtas,
 };

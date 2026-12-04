@@ -1,4 +1,5 @@
 const prisma = require('../config/prisma');
+const { parsePositiveIntId } = require('../middleware/validate');
 
 async function getMyNotifications(req, res, next) {
   try {
@@ -22,7 +23,7 @@ async function getMyNotifications(req, res, next) {
 
 async function markAsRead(req, res, next) {
   try {
-    const id = Number(req.params.id);
+    const id = parsePositiveIntId(req.params.id, 'notification ID');
     await prisma.notification.updateMany({
       where: { id, userId: req.user.id },
       data: { isRead: true },

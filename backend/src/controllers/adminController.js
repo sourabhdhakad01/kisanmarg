@@ -2,6 +2,7 @@ const bcrypt = require('bcryptjs');
 const { z } = require('zod');
 const prisma = require('../config/prisma');
 const { AppError } = require('../middleware/errorHandler');
+const { parsePositiveIntId } = require('../middleware/validate');
 const { calculateEffectiveCapacity } = require('../services/capacityService');
 const { getTodayDateString } = require('../utils/dateTime');
 const { recordAuditLog } = require('../utils/audit');
@@ -175,8 +176,17 @@ async function createStaffUser(req, res, next) {
   try {
     const data = req.validated;
 
-    if (data.role === 'OPERATOR' && !data.assignedCentreId) {
-      throw new AppError('Operators must be assigned to a procurement centre.', 400);
+    if (data.role === 'OPERATOR') {
+      if (!data.assignedCentreId) {
+        throw new AppError('Operators must be assigned to a procurement centre.', 400);
+      }
+      const assignedCentre = await prisma.procurementCentre.findUnique({
+        where: { id: data.assignedCentreId },
+        select: { id: true },
+      });
+      if (!assignedCentre) {
+        throw new AppError('Assigned procurement centre not found.', 404);
+      }
     }
 
     const existing = await prisma.user.findUnique({ where: { phone: data.phone } });
@@ -226,7 +236,7 @@ async function createStaffUser(req, res, next) {
 
 async function toggleUserStatus(req, res, next) {
   try {
-    const userId = Number(req.params.id);
+    const userId = parsePositiveIntId(req.params.id, 'user ID');
     if (userId === req.user.id) {
       throw new AppError('You cannot deactivate your own admin account.', 400);
     }
@@ -264,15 +274,27 @@ async function toggleUserStatus(req, res, next) {
 
 async function resetDemoEnvironment(req, res, next) {
   try {
-    const result = await seedDemoData({ resetExistingDemo: true });
+    const result = await prisma.$transaction(async (tx) => {
+      const seeded = await seedDemoData({ resetExistingDemo: true, tx });
 
-    await recordAuditLog({
-      userId: req.user.id,
-      role: req.user.role,
-      action: 'DEMO_DATA_RESET',
-      entityType: 'System',
-      details: result.counts,
-      isDemo: true,
+      // Verify actor exists in DB after reset (supports real admins, preserved demo admin, or null if system)
+      const actor = req.user?.id
+        ? await tx.user.findUnique({ where: { id: req.user.id }, select: { id: true, role: true } })
+        : null;
+
+      await recordAuditLog(
+        {
+          userId: actor ? actor.id : null,
+          role: actor ? actor.role : req.user?.role || 'SYSTEM',
+          action: 'DEMO_DATA_RESET',
+          entityType: 'System',
+          details: seeded.counts,
+          isDemo: Boolean(req.user?.isDemo),
+        },
+        tx
+      );
+
+      return seeded;
     });
 
     return res.json({

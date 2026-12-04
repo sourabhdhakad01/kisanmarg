@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import api from '../../api/client';
 import { useAuth } from '../../context/AuthContext';
+import { useLanguage } from '../../context/LanguageContext';
 import Navbar from '../../components/Navbar';
 import StageTracker from '../../components/StageTracker';
 import {
@@ -26,6 +27,7 @@ import {
 
 export default function OperatorDashboard() {
   const { user } = useAuth();
+  const { t } = useLanguage();
 
   const [centres, setCentres] = useState([]);
   const [selectedCentreId, setSelectedCentreId] = useState(
@@ -65,12 +67,12 @@ export default function OperatorDashboard() {
     } catch (err) {
       setFeedback({
         type: 'error',
-        text: err.response?.data?.message || 'Failed to load centre queue.',
+        text: err.response?.data?.message || t('operator.loadFailed'),
       });
     } finally {
       setSyncing(false);
     }
-  }, [selectedCentreId, queueDate]);
+  }, [selectedCentreId, queueDate, t]);
 
   useEffect(() => {
     loadCentres();
@@ -93,11 +95,13 @@ export default function OperatorDashboard() {
       const res = await fn();
       setFeedback({ type: 'success', text: res.data.message });
       await loadQueue();
+      return true;
     } catch (err) {
       setFeedback({
         type: 'error',
-        text: err.response?.data?.message || 'Action failed.',
+        text: err.response?.data?.message || t('operator.actionFailed'),
       });
+      return false;
     } finally {
       setBusy(false);
     }
@@ -123,16 +127,18 @@ export default function OperatorDashboard() {
       })
     );
 
-  const handleCompleteProcessing = (tokenId) =>
-    runAction(() =>
+  const handleCompleteProcessing = async (tokenId) => {
+    const ok = await runAction(() =>
       api.post(`/operator/tokens/${tokenId}/complete`, {
         ...(durationInput ? { durationMinutes: Number(durationInput) } : {}),
         notes: stageNote.trim() || undefined,
       })
-    ).then(() => {
+    );
+    if (ok) {
       setDurationInput('');
       setStageNote('');
-    });
+    }
+  };
 
   const handleSimulate = (eventType, value, reason) =>
     runAction(() =>
@@ -153,10 +159,10 @@ export default function OperatorDashboard() {
 
   const resourceMeters = cap
     ? [
-        { label: 'Machinery', value: cap.machineCapacity, icon: Wrench },
-        { label: 'Labour', value: cap.labourCapacity, icon: Users },
-        { label: 'Storage', value: cap.storageCapacity, icon: Warehouse },
-        { label: 'Transport', value: cap.transportCapacity, icon: Truck },
+        { label: t('operator.machinery'), value: cap.machineCapacity, icon: Wrench },
+        { label: t('operator.labour'), value: cap.labourCapacity, icon: Users },
+        { label: t('operator.storage'), value: cap.storageCapacity, icon: Warehouse },
+        { label: t('operator.transport'), value: cap.transportCapacity, icon: Truck },
       ]
     : [];
 
@@ -169,18 +175,20 @@ export default function OperatorDashboard() {
         <section className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 flex flex-col md:flex-row md:items-center md:justify-between gap-4">
           <div>
             <h1 className="text-xl font-bold text-slate-900">
-              {centre ? centre.name : 'Centre Operator Console'}
+              {centre ? centre.name : t('operator.defaultTitle')}
             </h1>
             <p className="text-xs text-slate-500 mt-0.5">
               {centre
-                ? `${centre.village}, ${centre.district} • Hours: ${centre.openTime}–${centre.closeTime} • ETA Base: ${
+                ? `${centre.village}, ${centre.district} • ${t('operator.hoursPrefix')} ${centre.openTime}–${centre.closeTime} • ${t('operator.etaBase')} ${
                     overview?.etaEngine?.avgMinutes
-                  } min (${
+                  } ${t('operator.min')} (${
                     overview?.etaEngine?.source === 'HISTORICAL_ROLLING'
-                      ? `Rolling avg of ${overview.etaEngine.sampleCount} records`
-                      : 'Demo fallback'
-                  }) • Adjusted: ${overview?.etaEngine?.adjustedAvgMinutes ?? 'Paused'} min`
-                : 'Select a centre to manage'}
+                      ? t('operator.rollingAvg', { count: overview.etaEngine.sampleCount })
+                      : t('operator.demoFallback')
+                  }) • ${t('operator.adjusted')} ${
+                    overview?.etaEngine?.adjustedAvgMinutes ?? t('operator.paused')
+                  } ${t('operator.min')}`
+                : t('operator.selectCentrePrompt')}
             </p>
           </div>
 
@@ -225,9 +233,9 @@ export default function OperatorDashboard() {
           <div className="lg:col-span-2 bg-white rounded-2xl border border-slate-200 shadow-sm p-6 space-y-5">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
-                <h2 className="text-lg font-bold text-slate-900">Active Processing Desk</h2>
+                <h2 className="text-lg font-bold text-slate-900">{t('operator.activeDeskTitle')}</h2>
                 <p className="text-xs text-slate-500">
-                  Waiting: <strong>{waitingCount}</strong> • Completed Today:{' '}
+                  {t('operator.waitingLabel')} <strong>{waitingCount}</strong> • {t('operator.completedTodayLabel')}{' '}
                   <strong>{completedCount}</strong>
                 </p>
               </div>
@@ -239,7 +247,7 @@ export default function OperatorDashboard() {
                   className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-sm disabled:opacity-50"
                 >
                   <Megaphone className="w-4 h-4" />
-                  Call Next Eligible Farmer
+                  {t('operator.callNextBtn')}
                 </button>
               )}
             </div>
@@ -257,7 +265,7 @@ export default function OperatorDashboard() {
                           currentlyServing.status
                         )}`}
                       >
-                        {currentlyServing.status}
+                        {t(`status.${currentlyServing.status}`)}
                       </span>
                     </div>
                     <div className="text-sm font-semibold text-slate-900 mt-1">
@@ -265,7 +273,7 @@ export default function OperatorDashboard() {
                     </div>
                     <div className="text-xs text-slate-600">
                       {currentlyServing.booking?.cropType} •{' '}
-                      {currentlyServing.booking?.estimatedQuantityQuintals} quintals • Slot{' '}
+                      {currentlyServing.booking?.estimatedQuantityQuintals} {t('farmer.qtl')} • {t('operator.colSlot')}{' '}
                       {currentlyServing.booking?.slot?.startTime}–{currentlyServing.booking?.slot?.endTime}
                     </div>
                   </div>
@@ -278,7 +286,7 @@ export default function OperatorDashboard() {
                       className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold"
                     >
                       <Play className="w-4 h-4" />
-                      Start Processing (Gate Check-In)
+                      {t('operator.startProcessingBtn')}
                     </button>
                   )}
                 </div>
@@ -288,7 +296,7 @@ export default function OperatorDashboard() {
                     <div className="space-y-2">
                       <div className="flex items-center justify-between">
                         <label className="text-xs font-bold text-slate-700">
-                          Update Procurement Stages (Click to mark Completed)
+                          {t('operator.updateStagesLabel')}
                         </label>
                       </div>
                       <div className="flex flex-wrap gap-2">
@@ -300,7 +308,7 @@ export default function OperatorDashboard() {
                             onClick={() => handleStageUpdate(currentlyServing.id, st.key)}
                             className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-emerald-50 hover:border-emerald-400 text-xs font-semibold text-slate-800"
                           >
-                            Mark {st.label} Done
+                            {t('operator.markStageDone', { stage: t(`stages.${st.key}`) })}
                           </button>
                         ))}
                       </div>
@@ -308,7 +316,7 @@ export default function OperatorDashboard() {
                         type="text"
                         value={stageNote}
                         onChange={(e) => setStageNote(e.target.value)}
-                        placeholder="Optional stage note (e.g. Moisture 11.2%, Weight 18 qtl)"
+                        placeholder={t('operator.stageNotePlaceholder')}
                         className="w-full px-3 py-2 rounded-xl border border-slate-200 text-xs"
                       />
                     </div>
@@ -318,7 +326,7 @@ export default function OperatorDashboard() {
                     <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 flex flex-col sm:flex-row sm:items-center gap-3">
                       <div className="flex-1">
                         <label className="block text-xs font-semibold text-slate-700 mb-1">
-                          Record Processing Time (minutes — optional, auto-calculates if blank)
+                          {t('operator.recordTimeLabel')}
                         </label>
                         <input
                           type="number"
@@ -326,7 +334,7 @@ export default function OperatorDashboard() {
                           step="0.5"
                           value={durationInput}
                           onChange={(e) => setDurationInput(e.target.value)}
-                          placeholder="e.g. 5 or 8 (leave blank for elapsed time)"
+                          placeholder={t('operator.durationPlaceholder')}
                           className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs bg-white"
                         />
                       </div>
@@ -337,7 +345,7 @@ export default function OperatorDashboard() {
                         className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-green-700 hover:bg-green-800 text-white text-xs font-semibold sm:mt-5"
                       >
                         <CheckCircle className="w-4 h-4" />
-                        Complete Processing
+                        {t('operator.completeProcessingBtn')}
                       </button>
                     </div>
                   </>
@@ -345,7 +353,7 @@ export default function OperatorDashboard() {
               </div>
             ) : (
               <div className="p-8 rounded-xl bg-slate-50 border border-dashed border-slate-300 text-center text-xs text-slate-500">
-                No farmer is currently at the desk. Click <strong>Call Next Eligible Farmer</strong> above to bring the next waiting token forward.
+                {t('operator.noFarmerAtDesk')}
               </div>
             )}
           </div>
@@ -355,28 +363,30 @@ export default function OperatorDashboard() {
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <Gauge className="w-5 h-5 text-emerald-600" />
-                <h2 className="text-base font-bold text-slate-900">Capacity & Bottleneck</h2>
+                <h2 className="text-base font-bold text-slate-900">{t('operator.capacityTitle')}</h2>
               </div>
               {cap && (
                 <span className="text-xs font-bold px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-800">
-                  Eff: {cap.effectiveCapacity}/{cap.baselineDailyCapacity}
+                  {t('operator.effRatio', { eff: cap.effectiveCapacity, base: cap.baselineDailyCapacity })}
                 </span>
               )}
             </div>
 
             {centre?.isTemporarilyClosed && (
               <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 font-semibold">
-                Centre Temporarily Closed: {centre.closureReason}
+                {t('operator.centreClosedBanner', { reason: centre.closureReason })}
               </div>
             )}
 
             {cap && (
               <>
                 <div className="text-xs text-slate-600 bg-slate-50 p-3 rounded-xl border border-slate-200">
-                  <strong>Formula:</strong> Effective Capacity = MIN(Machine, Labour, Storage, Transport) ={' '}
-                  <strong className="text-slate-900">{cap.effectiveCapacity}/day</strong>
+                  <strong>{t('operator.formulaLabel')}</strong> {t('operator.formulaBody')}{' '}
+                  <strong className="text-slate-900">
+                    {cap.effectiveCapacity}{t('operator.perDayUnit')}
+                  </strong>
                   <div className="mt-1">
-                    Limiting Resource:{' '}
+                    {t('operator.limitingResourceLabel')}{' '}
                     <strong className={cap.isConstrained ? 'text-amber-700' : 'text-emerald-700'}>
                       {cap.limitingResourceLabel}
                     </strong>
@@ -423,7 +433,7 @@ export default function OperatorDashboard() {
                   <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 space-y-1">
                     <div className="font-bold flex items-center gap-1">
                       <AlertTriangle className="w-3.5 h-3.5 text-amber-700" />
-                      Active Bottleneck Warnings
+                      {t('operator.activeBottleneckWarnings')}
                     </div>
                     {cap.warnings.map((w, i) => (
                       <div key={i}>• {w}</div>
@@ -438,17 +448,17 @@ export default function OperatorDashboard() {
         {/* Live Procurement Simulation Controls */}
         <section className="bg-white rounded-2xl border-2 border-purple-200 shadow-sm p-6 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <FlaskConical className="w-5 h-5 text-purple-700" />
               <h2 className="text-lg font-bold text-slate-900">
-                Live Procurement Simulation Controls
+                {t('operator.simTitle')}
               </h2>
               <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-purple-100 text-purple-800 border border-purple-200">
-                SIMULATED DEMO MODE
+                {t('operator.simBadge')}
               </span>
             </div>
             <span className="text-xs text-slate-500">
-              Triggers real DB updates, ETA recalculation, farmer notifications & audit logs (not real sensors).
+              {t('operator.simDesc')}
             </span>
           </div>
 
@@ -459,7 +469,7 @@ export default function OperatorDashboard() {
               onClick={() => handleSimulate('SPEED_CHANGE', 0.5, 'Slow throughput test')}
               className="p-2.5 rounded-xl border border-slate-200 hover:bg-amber-50 text-xs font-semibold text-slate-800"
             >
-              Speed 0.5x (Slow)
+              {t('operator.speedSlow')}
             </button>
             <button
               type="button"
@@ -467,7 +477,7 @@ export default function OperatorDashboard() {
               onClick={() => handleSimulate('SPEED_CHANGE', 1.5, 'Fast throughput test')}
               className="p-2.5 rounded-xl border border-slate-200 hover:bg-emerald-50 text-xs font-semibold text-slate-800"
             >
-              Speed 1.5x (Fast)
+              {t('operator.speedFast')}
             </button>
             <button
               type="button"
@@ -475,7 +485,7 @@ export default function OperatorDashboard() {
               onClick={() => handleSimulate('MACHINE_BREAKDOWN', 10)}
               className="p-2.5 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-xs font-semibold text-rose-800"
             >
-              Machine Breakdown
+              {t('operator.machineBreakdown')}
             </button>
             <button
               type="button"
@@ -483,7 +493,7 @@ export default function OperatorDashboard() {
               onClick={() => handleSimulate('MACHINE_RESTORED')}
               className="p-2.5 rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-xs font-semibold text-emerald-800"
             >
-              Restore Machine
+              {t('operator.restoreMachine')}
             </button>
             <button
               type="button"
@@ -491,7 +501,7 @@ export default function OperatorDashboard() {
               onClick={() => handleSimulate('LABOUR_SHORTAGE', 15)}
               className="p-2.5 rounded-xl border border-amber-200 bg-amber-50 hover:bg-amber-100 text-xs font-semibold text-amber-900"
             >
-              Labour Shortage
+              {t('operator.labourShortage')}
             </button>
             <button
               type="button"
@@ -499,7 +509,7 @@ export default function OperatorDashboard() {
               onClick={() => handleSimulate('STORAGE_REDUCED', 12)}
               className="p-2.5 rounded-xl border border-amber-200 bg-amber-50 hover:bg-amber-100 text-xs font-semibold text-amber-900"
             >
-              Reduce Storage
+              {t('operator.reduceStorage')}
             </button>
             <button
               type="button"
@@ -507,7 +517,7 @@ export default function OperatorDashboard() {
               onClick={() => handleSimulate('TRANSPORT_DISRUPTION', 10)}
               className="p-2.5 rounded-xl border border-amber-200 bg-amber-50 hover:bg-amber-100 text-xs font-semibold text-amber-900"
             >
-              Transport Delay
+              {t('operator.transportDelay')}
             </button>
             {centre?.isTemporarilyClosed ? (
               <button
@@ -517,7 +527,7 @@ export default function OperatorDashboard() {
                 className="p-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold flex items-center justify-center gap-1"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
-                Reopen Centre
+                {t('operator.reopenCentre')}
               </button>
             ) : (
               <button
@@ -529,7 +539,7 @@ export default function OperatorDashboard() {
                 className="p-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold flex items-center justify-center gap-1"
               >
                 <PauseCircle className="w-3.5 h-3.5" />
-                Close Centre
+                {t('operator.closeCentre')}
               </button>
             )}
           </div>
@@ -542,7 +552,7 @@ export default function OperatorDashboard() {
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-xs font-semibold text-slate-800"
             >
               <RotateCcw className="w-3.5 h-3.5" />
-              Restore All Capacities & Speed to Baseline
+              {t('operator.restoreAll')}
             </button>
           )}
         </section>
@@ -550,67 +560,67 @@ export default function OperatorDashboard() {
         {/* Queue Tokens Table */}
         <section className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 space-y-4">
           <h2 className="text-lg font-bold text-slate-900">
-            Today&apos;s Queue & Tokens ({queueDate})
+            {t('operator.queueTableTitle', { date: queueDate })}
           </h2>
           {tokens.length === 0 ? (
-            <p className="text-xs text-slate-500">No bookings or tokens for this date.</p>
+            <p className="text-xs text-slate-500">{t('operator.noTokens')}</p>
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs">
                 <thead className="bg-slate-50 text-slate-600 border-y border-slate-200">
                   <tr>
-                    <th className="py-2.5 px-3">Token</th>
-                    <th className="py-2.5 px-3">Farmer</th>
-                    <th className="py-2.5 px-3">Slot</th>
-                    <th className="py-2.5 px-3">Crop</th>
-                    <th className="py-2.5 px-3">Status</th>
-                    <th className="py-2.5 px-3">Est. Wait</th>
-                    <th className="py-2.5 px-3">Rec. Arrival</th>
-                    <th className="py-2.5 px-3">Action</th>
+                    <th className="py-2.5 px-3">{t('operator.colToken')}</th>
+                    <th className="py-2.5 px-3">{t('operator.colFarmer')}</th>
+                    <th className="py-2.5 px-3">{t('operator.colSlot')}</th>
+                    <th className="py-2.5 px-3">{t('operator.colCrop')}</th>
+                    <th className="py-2.5 px-3">{t('operator.colStatus')}</th>
+                    <th className="py-2.5 px-3">{t('operator.colEstWait')}</th>
+                    <th className="py-2.5 px-3">{t('operator.colRecArrival')}</th>
+                    <th className="py-2.5 px-3">{t('operator.colAction')}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {tokens.map((t) => (
-                    <tr key={t.id}>
-                      <td className="py-2.5 px-3 font-bold text-slate-900">{t.tokenCode}</td>
+                  {tokens.map((tkn) => (
+                    <tr key={tkn.id}>
+                      <td className="py-2.5 px-3 font-bold text-slate-900">{tkn.tokenCode}</td>
                       <td className="py-2.5 px-3">
                         <div className="font-semibold text-slate-800">
-                          {t.booking?.farmer?.fullName}
+                          {tkn.booking?.farmer?.fullName}
                         </div>
                         <div className="text-[11px] text-slate-500">
-                          {t.booking?.farmer?.phone} • {t.booking?.farmer?.farmerProfile?.village}
+                          {tkn.booking?.farmer?.phone} • {tkn.booking?.farmer?.farmerProfile?.village}
                         </div>
                       </td>
                       <td className="py-2.5 px-3">
-                        {t.booking?.slot?.startTime}–{t.booking?.slot?.endTime}
+                        {tkn.booking?.slot?.startTime}–{tkn.booking?.slot?.endTime}
                       </td>
                       <td className="py-2.5 px-3">
-                        {t.booking?.cropType} ({t.booking?.estimatedQuantityQuintals} qtl)
+                        {tkn.booking?.cropType} ({tkn.booking?.estimatedQuantityQuintals} {t('farmer.qtl')})
                       </td>
                       <td className="py-2.5 px-3">
                         <span
                           className={`px-2 py-0.5 rounded-full border font-semibold ${getStatusBadgeClasses(
-                            t.status
+                            tkn.status
                           )}`}
                         >
-                          {t.status}
+                          {t(`status.${tkn.status}`)}
                         </span>
                       </td>
                       <td className="py-2.5 px-3">
-                        {t.status === 'COMPLETED'
-                          ? `${t.processingRecord?.durationMinutes ?? '—'} min actual`
-                          : `${t.estimatedWaitMinutes} min`}
+                        {tkn.status === 'COMPLETED'
+                          ? t('operator.actualMin', { min: tkn.processingRecord?.durationMinutes ?? '—' })
+                          : `${tkn.estimatedWaitMinutes} ${t('operator.min')}`}
                       </td>
-                      <td className="py-2.5 px-3">{t.recommendedArrivalTime || '—'}</td>
+                      <td className="py-2.5 px-3">{tkn.recommendedArrivalTime || '—'}</td>
                       <td className="py-2.5 px-3">
-                        {['WAITING', 'CALLED'].includes(t.status) && !currentlyServing && (
+                        {['WAITING', 'CALLED'].includes(tkn.status) && !currentlyServing && (
                           <button
                             type="button"
                             disabled={busy}
-                            onClick={() => handleStartProcessing(t.id)}
+                            onClick={() => handleStartProcessing(tkn.id)}
                             className="text-emerald-700 font-semibold hover:underline"
                           >
-                            Start
+                            {t('operator.startBtn')}
                           </button>
                         )}
                       </td>
@@ -626,7 +636,7 @@ export default function OperatorDashboard() {
         {overview?.simulationEvents?.length > 0 && (
           <section className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 space-y-3">
             <h2 className="text-base font-bold text-slate-900">
-              Recent Simulation Events Log (Clearly Labeled Simulated)
+              {t('operator.recentSimTitle')}
             </h2>
             <div className="space-y-2">
               {overview.simulationEvents.map((ev) => (
@@ -639,7 +649,10 @@ export default function OperatorDashboard() {
                     <span className="text-slate-700">{ev.description}</span>
                   </div>
                   <span className="text-[11px] text-slate-500 shrink-0">
-                    By {ev.triggeredBy?.fullName} • {formatTimestamp(ev.createdAt)}
+                    {t('operator.byActor', {
+                      name: ev.triggeredBy?.fullName,
+                      time: formatTimestamp(ev.createdAt),
+                    })}
                   </span>
                 </div>
               ))}

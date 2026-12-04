@@ -25,12 +25,15 @@ export function formatTimestamp(ts) {
   });
 }
 
-export function formatWaitDuration(minutes) {
+export function formatWaitDuration(minutes, lang = 'en') {
   if (minutes === null || minutes === undefined) return '—';
-  if (minutes <= 0) return 'Next / Ready';
-  if (minutes < 60) return `${minutes} min`;
+  if (minutes <= 0) return lang === 'hi' ? 'अगला / तैयार' : 'Next / Ready';
+  if (minutes < 60) return lang === 'hi' ? `${minutes} मिनट` : `${minutes} min`;
   const hrs = Math.floor(minutes / 60);
   const mins = minutes % 60;
+  if (lang === 'hi') {
+    return mins > 0 ? `${hrs} घंटे ${mins} मिनट` : `${hrs} घंटे`;
+  }
   return mins > 0 ? `${hrs} hr ${mins} min` : `${hrs} hr`;
 }
 

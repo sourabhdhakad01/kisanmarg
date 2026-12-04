@@ -1,8 +1,19 @@
 const prisma = require('../config/prisma');
 
+function toNonNegativeCapacity(value, fallback = 0) {
+  if (value === null || value === undefined || value === '') {
+    return fallback;
+  }
+  const num = Number(value);
+  if (!Number.isFinite(num) || num < 0) {
+    return 0;
+  }
+  return num;
+}
+
 /**
  * Pure bottleneck & effective capacity calculator:
- * Effective Capacity = MIN(Machine, Labour, Storage, Transport).
+ * Effective Capacity = MIN(Baseline, Machine, Labour, Storage, Transport).
  */
 function calculateEffectiveCapacity({
   machineCapacity,
@@ -11,26 +22,27 @@ function calculateEffectiveCapacity({
   transportCapacity,
   baselineDailyCapacity = 40,
 }) {
+  const safeBaseline = toNonNegativeCapacity(baselineDailyCapacity, 0);
   const resources = [
-    { key: 'MACHINE', label: 'Machinery', value: Number(machineCapacity) },
-    { key: 'LABOUR', label: 'Labour', value: Number(labourCapacity) },
-    { key: 'STORAGE', label: 'Storage', value: Number(storageCapacity) },
-    { key: 'TRANSPORT', label: 'Transport', value: Number(transportCapacity) },
+    { key: 'MACHINE', label: 'Machinery', value: toNonNegativeCapacity(machineCapacity, 0) },
+    { key: 'LABOUR', label: 'Labour', value: toNonNegativeCapacity(labourCapacity, 0) },
+    { key: 'STORAGE', label: 'Storage', value: toNonNegativeCapacity(storageCapacity, 0) },
+    { key: 'TRANSPORT', label: 'Transport', value: toNonNegativeCapacity(transportCapacity, 0) },
   ];
 
   const minResource = resources.reduce((min, curr) => (curr.value < min.value ? curr : min), resources[0]);
-  const effectiveCapacity = Math.max(0, minResource.value);
+  const effectiveCapacity = Math.max(0, Math.min(safeBaseline, minResource.value));
 
-  const isConstrained = effectiveCapacity < baselineDailyCapacity;
+  const isConstrained = effectiveCapacity < safeBaseline;
   const limitingResource = isConstrained ? minResource.key : 'NONE';
 
   const warnings = [];
   for (const r of resources) {
     if (r.value === 0) {
       warnings.push(`${r.label} capacity is 0 — operations halted until restored.`);
-    } else if (r.value < baselineDailyCapacity) {
+    } else if (r.value < safeBaseline) {
       warnings.push(
-        `${r.label} capacity (${r.value}/day) is below baseline (${baselineDailyCapacity}/day)${
+        `${r.label} capacity (${r.value}/day) is below baseline (${safeBaseline}/day)${
           r.key === minResource.key ? ' [ACTIVE BOTTLENECK]' : ''
         }.`
       );

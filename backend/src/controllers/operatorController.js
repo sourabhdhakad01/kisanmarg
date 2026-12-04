@@ -1,6 +1,7 @@
 const { z } = require('zod');
 const prisma = require('../config/prisma');
 const { AppError } = require('../middleware/errorHandler');
+const { parsePositiveIntId } = require('../middleware/validate');
 const { calculateEffectiveCapacity } = require('../services/capacityService');
 const {
   computeAverageProcessingMinutes,
@@ -12,6 +13,55 @@ const { getTodayDateString } = require('../utils/dateTime');
 const { recordAuditLog } = require('../utils/audit');
 
 const STAGES_ORDER = ['GATE', 'QUALITY_CHECK', 'WEIGHMENT', 'PROCUREMENT', 'PAYMENT'];
+
+function validateStageTransition({ tokenStatus, existingEvents = [], targetStage, targetStatus }) {
+  if (tokenStatus !== 'PROCESSING') {
+    throw new AppError('Token must be in PROCESSING status before updating procurement stages.', 400);
+  }
+
+  const stageIdx = STAGES_ORDER.indexOf(targetStage);
+  if (stageIdx === -1) {
+    throw new AppError(`Invalid procurement stage: ${targetStage}.`, 400);
+  }
+
+  const stageStates = {};
+  for (const s of STAGES_ORDER) {
+    stageStates[s] = 'PENDING';
+  }
+  for (const ev of existingEvents) {
+    if (ev.stage in stageStates) {
+      stageStates[ev.stage] = ev.status;
+    }
+  }
+
+  for (let i = 0; i < stageIdx; i += 1) {
+    const priorStage = STAGES_ORDER[i];
+    if (stageStates[priorStage] !== 'COMPLETED') {
+      throw new AppError(
+        `Cannot update ${targetStage.replace('_', ' ')} before completing ${priorStage.replace('_', ' ')}.`,
+        400
+      );
+    }
+  }
+
+  const currentStageStatus = stageStates[targetStage];
+  if (currentStageStatus === 'COMPLETED') {
+    if (targetStatus === 'COMPLETED') {
+      throw new AppError(`Stage ${targetStage.replace('_', ' ')} is already completed.`, 400);
+    }
+    throw new AppError(
+      `Cannot revert completed stage ${targetStage.replace('_', ' ')} to ${targetStatus}.`,
+      400
+    );
+  }
+
+  if (currentStageStatus === 'IN_PROGRESS' && targetStatus === 'PENDING') {
+    throw new AppError(
+      `Cannot revert in-progress stage ${targetStage.replace('_', ' ')} to PENDING.`,
+      400
+    );
+  }
+}
 
 const updateStageSchema = z.object({
   stage: z.enum(STAGES_ORDER),
@@ -38,12 +88,13 @@ function resolveCentreId(req) {
   if (!requestedId) {
     throw new AppError('centreId is required for administrators.', 400);
   }
-  return Number(requestedId);
+  return parsePositiveIntId(requestedId, 'centre ID');
 }
 
 async function assertTokenBelongsToOperator(req, tokenId, tx = prisma) {
+  const parsedTokenId = parsePositiveIntId(tokenId, 'token ID');
   const token = await tx.queueToken.findUnique({
-    where: { id: Number(tokenId) },
+    where: { id: parsedTokenId },
     include: {
       booking: {
         include: {
@@ -173,6 +224,9 @@ async function callNextFarmer(req, res, next) {
     const queueDate = req.body?.queueDate || getTodayDateString();
 
     const result = await prisma.$transaction(async (tx) => {
+      // Lock centre row to serialize concurrent callNextFarmer / startProcessingToken requests
+      await tx.$queryRaw`SELECT id FROM "ProcurementCentre" WHERE id = ${centreId} FOR UPDATE`;
+
       const centre = await tx.procurementCentre.findUnique({
         where: { id: centreId },
         include: { capacity: true },
@@ -259,13 +313,21 @@ async function callNextFarmer(req, res, next) {
 
 async function startProcessingToken(req, res, next) {
   try {
-    const tokenId = Number(req.params.tokenId);
+    const tokenId = parsePositiveIntId(req.params.tokenId, 'token ID');
 
     const updated = await prisma.$transaction(async (tx) => {
+      const initialToken = await assertTokenBelongsToOperator(req, tokenId, tx);
+
+      // Lock centre row and re-read token to serialize concurrent queue state transitions
+      await tx.$queryRaw`SELECT id FROM "ProcurementCentre" WHERE id = ${initialToken.centreId} FOR UPDATE`;
       const token = await assertTokenBelongsToOperator(req, tokenId, tx);
 
       if (token.centre.isTemporarilyClosed) {
         throw new AppError('Centre is temporarily closed. Reopen it before processing.', 400);
+      }
+
+      if (token.centre.capacity && token.centre.capacity.effectiveCapacity <= 0) {
+        throw new AppError('Cannot start processing while effective capacity is 0.', 400);
       }
 
       if (!['WAITING', 'CALLED'].includes(token.status)) {
@@ -361,15 +423,23 @@ async function startProcessingToken(req, res, next) {
 
 async function updateProcurementStage(req, res, next) {
   try {
-    const tokenId = Number(req.params.tokenId);
+    const tokenId = parsePositiveIntId(req.params.tokenId, 'token ID');
     const { stage, status, notes } = req.validated;
 
     const event = await prisma.$transaction(async (tx) => {
       const token = await assertTokenBelongsToOperator(req, tokenId, tx);
 
-      if (!['CALLED', 'PROCESSING', 'COMPLETED'].includes(token.status)) {
-        throw new AppError('Start processing this token before updating procurement stages.', 400);
-      }
+      const existingEvents = await tx.procurementTracking.findMany({
+        where: { bookingId: token.bookingId },
+        orderBy: { createdAt: 'asc' },
+      });
+
+      validateStageTransition({
+        tokenStatus: token.status,
+        existingEvents,
+        targetStage: stage,
+        targetStatus: status,
+      });
 
       const stageNote =
         stage === 'PAYMENT'
@@ -428,7 +498,7 @@ async function updateProcurementStage(req, res, next) {
 
 async function completeProcessingToken(req, res, next) {
   try {
-    const tokenId = Number(req.params.tokenId);
+    const tokenId = parsePositiveIntId(req.params.tokenId, 'token ID');
     const { durationMinutes, notes } = req.validated;
 
     const result = await prisma.$transaction(async (tx) => {
@@ -542,6 +612,7 @@ async function completeProcessingToken(req, res, next) {
 
 module.exports = {
   STAGES_ORDER,
+  validateStageTransition,
   updateStageSchema,
   completeTokenSchema,
   getCentreQueueOverview,

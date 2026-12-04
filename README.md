@@ -1,10 +1,9 @@
-# KisanSathi – Live Procurement Orchestration System
+# KisanMarg – Agricultural Procurement Management and Smart Queue System
 
-**KisanSathi** is an independent, standalone college minor project MVP (*Team Digital Dynamo*) demonstrating capacity-aware slot booking, live queue management, rolling-average ETA calculation, bottleneck detection, 5-stage procurement tracking, and live disruption simulations for agricultural procurement centres.
+**KisanMarg** is an Agricultural Procurement Management and Smart Queue System demonstrating capacity-aware slot booking, live queue management, rolling-average ETA calculation, bottleneck detection, 5-stage procurement tracking, bilingual English/Hindi UI, and live disruption simulations for agricultural procurement centres.
 
 > **Important Academic Disclosure:**  
-> - This application uses its own local PostgreSQL database and simulated procurement events.  
-> - It is **NOT** connected to official government portals (`e-Uparjan`, `e-Paddy`, `e-NAM`, etc.).  
+> KisanMarg is a standalone academic MVP using local PostgreSQL and simulated procurement events. It is not connected to official government procurement APIs or paid SMS/OTP services.  
 > - Phone numbers are used as login IDs and are **NOT verified via OTP or SMS**.  
 > - Simulated payments and disruption events are clearly labeled as demo simulations. SMS/WhatsApp/IVR and Government API integration are documented as **Future Scope**.
 
@@ -103,6 +102,7 @@ All demo accounts are isolated with `isDemo = true` and can be safely reset from
 | **Farmer** | `9800000002` | `Farmer@123` | Sunita Verma (Token `T-006` waiting at Indore) |
 | **Operator (Indore)** | `9000000002` | `Operator@123` | Assigned to `Indore Krishi Mandi (Demo)` |
 | **Operator (Sehore)** | `9000000003` | `Operator@123` | Assigned to `Sehore Procurement Hub (Demo)` |
+| **Operator (Bhopal)** | `9000000004` | `Operator@123` | Assigned to `Bhopal Procurement Hub (Demo)` |
 | **Administrator** | `9000000001` | `Admin@123` | Full system statistics, centres, users & audit logs |
 
 ---

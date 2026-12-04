@@ -1,6 +1,7 @@
 const { z } = require('zod');
 const prisma = require('../config/prisma');
 const { AppError } = require('../middleware/errorHandler');
+const { parsePositiveIntId } = require('../middleware/validate');
 const { calculateEffectiveCapacity, upsertCentreCapacity } = require('../services/capacityService');
 const {
   computeAverageProcessingMinutes,
@@ -9,27 +10,34 @@ const {
 } = require('../services/etaService');
 const { ensureSlotsForDate } = require('../services/slotService');
 const { createNotification } = require('../services/notificationService');
-const { getTodayDateString } = require('../utils/dateTime');
+const { getTodayDateString, parseTimeToMinutes } = require('../utils/dateTime');
 const { recordAuditLog } = require('../utils/audit');
 
-const createCentreSchema = z.object({
-  name: z.string().trim().min(3),
-  code: z.string().trim().min(3).max(20),
-  village: z.string().trim().min(2),
-  district: z.string().trim().min(2),
-  state: z.string().trim().min(2),
-  address: z.string().trim().optional().nullable(),
-  openTime: z.string().regex(/^\d{2}:\d{2}$/).default('09:00'),
-  closeTime: z.string().regex(/^\d{2}:\d{2}$/).default('17:00'),
-  dailyCapacity: z.coerce.number().int().min(1).max(1000).default(40),
-  machineCapacity: z.coerce.number().int().min(0).max(1000).optional(),
-  labourCapacity: z.coerce.number().int().min(0).max(1000).optional(),
-  storageCapacity: z.coerce.number().int().min(0).max(1000).optional(),
-  transportCapacity: z.coerce.number().int().min(0).max(1000).optional(),
-  defaultAvgMinutes: z.coerce.number().min(1).max(120).default(5),
-  arrivalBufferMinutes: z.coerce.number().int().min(0).max(120).default(15),
-  isActive: z.boolean().optional().default(true),
-});
+const TIME_HHMM_REGEX = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+const createCentreSchema = z
+  .object({
+    name: z.string().trim().min(3),
+    code: z.string().trim().min(3).max(20),
+    village: z.string().trim().min(2),
+    district: z.string().trim().min(2),
+    state: z.string().trim().min(2),
+    address: z.string().trim().optional().nullable(),
+    openTime: z.string().regex(TIME_HHMM_REGEX, 'Open time must be HH:mm (00:00-23:59)').default('09:00'),
+    closeTime: z.string().regex(TIME_HHMM_REGEX, 'Close time must be HH:mm (00:00-23:59)').default('17:00'),
+    dailyCapacity: z.coerce.number().int().min(1).max(1000).default(40),
+    machineCapacity: z.coerce.number().int().min(0).max(1000).optional(),
+    labourCapacity: z.coerce.number().int().min(0).max(1000).optional(),
+    storageCapacity: z.coerce.number().int().min(0).max(1000).optional(),
+    transportCapacity: z.coerce.number().int().min(0).max(1000).optional(),
+    defaultAvgMinutes: z.coerce.number().min(1).max(120).default(5),
+    arrivalBufferMinutes: z.coerce.number().int().min(0).max(120).default(15),
+    isActive: z.boolean().optional().default(true),
+  })
+  .refine((d) => parseTimeToMinutes(d.openTime) < parseTimeToMinutes(d.closeTime), {
+    message: 'Closing time must be after opening time',
+    path: ['closeTime'],
+  });
 
 const updateCentreSchema = z.object({
   name: z.string().trim().min(3).optional(),
@@ -37,8 +45,8 @@ const updateCentreSchema = z.object({
   district: z.string().trim().min(2).optional(),
   state: z.string().trim().min(2).optional(),
   address: z.string().trim().optional().nullable(),
-  openTime: z.string().regex(/^\d{2}:\d{2}$/).optional(),
-  closeTime: z.string().regex(/^\d{2}:\d{2}$/).optional(),
+  openTime: z.string().regex(TIME_HHMM_REGEX, 'Open time must be HH:mm (00:00-23:59)').optional(),
+  closeTime: z.string().regex(TIME_HHMM_REGEX, 'Close time must be HH:mm (00:00-23:59)').optional(),
   dailyCapacity: z.coerce.number().int().min(1).max(1000).optional(),
   machineCapacity: z.coerce.number().int().min(0).max(1000).optional(),
   labourCapacity: z.coerce.number().int().min(0).max(1000).optional(),
@@ -48,6 +56,22 @@ const updateCentreSchema = z.object({
   arrivalBufferMinutes: z.coerce.number().int().min(0).max(120).optional(),
   isActive: z.boolean().optional(),
 });
+
+function parseQueryDate(rawDate) {
+  if (rawDate === undefined || rawDate === null || rawDate === '') {
+    return getTodayDateString();
+  }
+  const str = String(rawDate).trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(str)) {
+    throw new AppError('Invalid date format. Expected YYYY-MM-DD.', 400);
+  }
+  const [y, m, d] = str.split('-').map(Number);
+  const dt = new Date(y, m - 1, d);
+  if (dt.getFullYear() !== y || dt.getMonth() !== m - 1 || dt.getDate() !== d) {
+    throw new AppError('Invalid calendar date provided.', 400);
+  }
+  return str;
+}
 
 async function enrichCentreWithLiveStats(centre, dateStr) {
   const cap = centre.capacity || {
@@ -64,7 +88,8 @@ async function enrichCentreWithLiveStats(centre, dateStr) {
 
   const capacityAnalysis = calculateEffectiveCapacity(cap);
 
-  const [tokens, recentRecords] = await Promise.all([
+  const today = getTodayDateString();
+  const [tokens, recentRecords, slots] = await Promise.all([
     prisma.queueToken.findMany({
       where: { centreId: centre.id, queueDate: dateStr },
       orderBy: { tokenNumber: 'asc' },
@@ -74,6 +99,12 @@ async function enrichCentreWithLiveStats(centre, dateStr) {
       orderBy: { createdAt: 'desc' },
       take: 10,
     }),
+    dateStr < today
+      ? prisma.slot.findMany({
+          where: { centreId: centre.id, slotDate: dateStr },
+          orderBy: { startTime: 'asc' },
+        })
+      : ensureSlotsForDate(centre, dateStr),
   ]);
 
   const baseAvgInfo = computeAverageProcessingMinutes({
@@ -94,7 +125,21 @@ async function enrichCentreWithLiveStats(centre, dateStr) {
     null;
 
   const waitingCount = tokens.filter((t) => t.status === 'WAITING').length;
+  const calledCount = tokens.filter((t) => t.status === 'CALLED').length;
+  const processingCount = tokens.filter((t) => t.status === 'PROCESSING').length;
   const completedCount = tokens.filter((t) => t.status === 'COMPLETED').length;
+  const totalTodayTokens = tokens.filter((t) => t.status !== 'CANCELLED').length;
+
+  const activeSlots = slots.filter((s) => s.isActive);
+  const availableSlotsCount = activeSlots.filter((s) => s.maxBookings - s.bookedCount > 0).length;
+  const totalRemainingSlotSpots = activeSlots.reduce(
+    (sum, s) => sum + Math.max(0, s.maxBookings - s.bookedCount),
+    0
+  );
+  const estimatedNewWaitMinutes =
+    centre.isTemporarilyClosed || adjustedAvgMinutes === null
+      ? 0
+      : Math.max(0, Math.round((waitingCount + calledCount) * adjustedAvgMinutes));
 
   return {
     ...centre,
@@ -106,8 +151,15 @@ async function enrichCentreWithLiveStats(centre, dateStr) {
       date: dateStr,
       currentlyServingToken: currentlyServing ? currentlyServing.tokenCode : null,
       waitingCount,
+      calledCount,
+      processingCount,
       completedCount,
-      totalTodayTokens: tokens.filter((t) => t.status !== 'CANCELLED').length,
+      totalTodayTokens,
+      availableSlotsCount,
+      totalSlotsCount: activeSlots.length,
+      totalRemainingSlotSpots,
+      remainingDailyCapacity: Math.max(0, centre.dailyCapacity - totalTodayTokens),
+      estimatedNewWaitMinutes,
       baseAvgMinutes: baseAvgInfo.avgMinutes,
       avgSource: baseAvgInfo.source,
       sampleCount: baseAvgInfo.sampleCount,
@@ -119,7 +171,7 @@ async function enrichCentreWithLiveStats(centre, dateStr) {
 async function listCentres(req, res, next) {
   try {
     const includeInactive = req.user.role === 'ADMIN' || req.user.role === 'OPERATOR';
-    const dateStr = req.query.date || getTodayDateString();
+    const dateStr = parseQueryDate(req.query.date);
 
     const centres = await prisma.procurementCentre.findMany({
       where: includeInactive ? {} : { isActive: true },
@@ -140,8 +192,8 @@ async function listCentres(req, res, next) {
 
 async function getCentreById(req, res, next) {
   try {
-    const centreId = Number(req.params.id);
-    const dateStr = req.query.date || getTodayDateString();
+    const centreId = parsePositiveIntId(req.params.id, 'centre ID');
+    const dateStr = parseQueryDate(req.query.date);
 
     const centre = await prisma.procurementCentre.findUnique({
       where: { id: centreId },
@@ -161,8 +213,8 @@ async function getCentreById(req, res, next) {
 
 async function getCentreSlots(req, res, next) {
   try {
-    const centreId = Number(req.params.id);
-    const slotDate = req.query.date || getTodayDateString();
+    const centreId = parsePositiveIntId(req.params.id, 'centre ID');
+    const slotDate = parseQueryDate(req.query.date);
 
     const centre = await prisma.procurementCentre.findUnique({
       where: { id: centreId },
@@ -172,7 +224,13 @@ async function getCentreSlots(req, res, next) {
       throw new AppError('Procurement centre not found.', 404);
     }
 
-    const slots = await ensureSlotsForDate(centre, slotDate);
+    const slots =
+      slotDate < getTodayDateString()
+        ? await prisma.slot.findMany({
+            where: { centreId: centre.id, slotDate },
+            orderBy: { startTime: 'asc' },
+          })
+        : await ensureSlotsForDate(centre, slotDate);
 
     return res.json({
       success: true,
@@ -263,10 +321,10 @@ async function createCentre(req, res, next) {
 
 async function updateCentre(req, res, next) {
   try {
-    const centreId = Number(req.params.id);
+    const centreId = parsePositiveIntId(req.params.id, 'centre ID');
     const data = req.validated;
 
-    if (req.user.role === 'OPERATOR' && req.user.assignedCentreId && req.user.assignedCentreId !== centreId) {
+    if (req.user.role === 'OPERATOR' && (!req.user.assignedCentreId || req.user.assignedCentreId !== centreId)) {
       throw new AppError('Operators can only configure their own assigned procurement centre.', 403);
     }
 
@@ -279,6 +337,12 @@ async function updateCentre(req, res, next) {
       });
       if (!existing) {
         throw new AppError('Procurement centre not found.', 404);
+      }
+
+      const effectiveOpen = data.openTime ?? existing.openTime;
+      const effectiveClose = data.closeTime ?? existing.closeTime;
+      if (parseTimeToMinutes(effectiveOpen) >= parseTimeToMinutes(effectiveClose)) {
+        throw new AppError('Closing time must be after opening time.', 400);
       }
 
       const centreUpdates = {};

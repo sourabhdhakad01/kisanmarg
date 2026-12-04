@@ -1,5 +1,6 @@
 import { Bell, CheckCheck } from 'lucide-react';
 import { formatTimestamp } from '../utils/formatters';
+import { useLanguage } from '../context/LanguageContext';
 
 export default function NotificationPanel({
   notifications = [],
@@ -7,6 +8,7 @@ export default function NotificationPanel({
   onMarkRead,
   onMarkAllRead,
 }) {
+  const { t } = useLanguage();
   const typeStyles = {
     DISRUPTION: 'border-l-4 border-l-rose-500 bg-rose-50/40',
     CENTRE_REOPENED: 'border-l-4 border-l-emerald-500 bg-emerald-50/40',
@@ -19,13 +21,13 @@ export default function NotificationPanel({
 
   return (
     <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
-      <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between">
+      <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between gap-2">
         <div className="flex items-center gap-2">
-          <Bell className="w-4 h-4 text-emerald-700" />
-          <h3 className="font-semibold text-slate-900 text-sm">In-App Notifications</h3>
+          <Bell className="w-4 h-4 text-emerald-700 shrink-0" />
+          <h3 className="font-semibold text-slate-900 text-sm">{t('notifications.title')}</h3>
           {unreadCount > 0 && (
             <span className="px-2 py-0.5 text-xs font-bold rounded-full bg-rose-600 text-white">
-              {unreadCount} new
+              {t('notifications.newCount', { count: unreadCount })}
             </span>
           )}
         </div>
@@ -33,10 +35,10 @@ export default function NotificationPanel({
           <button
             type="button"
             onClick={onMarkAllRead}
-            className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700 hover:text-emerald-800"
+            className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700 hover:text-emerald-800 shrink-0"
           >
             <CheckCheck className="w-3.5 h-3.5" />
-            Mark all read
+            {t('notifications.markAllRead')}
           </button>
         )}
       </div>
@@ -44,7 +46,7 @@ export default function NotificationPanel({
       <div className="divide-y divide-slate-100 max-h-80 overflow-y-auto">
         {notifications.length === 0 ? (
           <div className="p-6 text-center text-xs text-slate-500">
-            No notifications yet. Booking confirmations, ETA shifts, stage updates, and simulated disruption alerts appear here.
+            {t('notifications.empty')}
           </div>
         ) : (
           notifications.map((n) => (

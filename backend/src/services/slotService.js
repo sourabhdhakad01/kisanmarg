@@ -36,24 +36,24 @@ async function ensureSlotsForDate(centre, slotDate, tx = prisma) {
 
   const perSlotCap = Math.max(1, Math.ceil((centre.dailyCapacity || 40) / windows.length));
 
-  const created = [];
-  for (const w of windows) {
-    const slot = await tx.slot.create({
-      data: {
-        centreId: centre.id,
-        slotDate,
-        startTime: w.startTime,
-        endTime: w.endTime,
-        maxBookings: perSlotCap,
-        bookedCount: 0,
-        isActive: true,
-        isDemo: centre.isDemo,
-      },
-    });
-    created.push(slot);
-  }
+  await tx.slot.createMany({
+    data: windows.map((w) => ({
+      centreId: centre.id,
+      slotDate,
+      startTime: w.startTime,
+      endTime: w.endTime,
+      maxBookings: perSlotCap,
+      bookedCount: 0,
+      isActive: true,
+      isDemo: centre.isDemo,
+    })),
+    skipDuplicates: true,
+  });
 
-  return created;
+  return tx.slot.findMany({
+    where: { centreId: centre.id, slotDate },
+    orderBy: { startTime: 'asc' },
+  });
 }
 
 module.exports = { ensureSlotsForDate };

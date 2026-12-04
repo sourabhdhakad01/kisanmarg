@@ -1,15 +1,17 @@
 const { z } = require('zod');
 const prisma = require('../config/prisma');
 const { AppError } = require('../middleware/errorHandler');
+const { parsePositiveIntId } = require('../middleware/validate');
 const {
   computeAverageProcessingMinutes,
   computeAdjustedProcessingMinutes,
+  calculateFarmersAhead,
   buildEtaSnapshot,
   recalculateCentreQueueEtas,
 } = require('../services/etaService');
 const { calculateEffectiveCapacity } = require('../services/capacityService');
 const { createNotification } = require('../services/notificationService');
-const { getTodayDateString } = require('../utils/dateTime');
+const { getTodayDateString, parseTimeToMinutes } = require('../utils/dateTime');
 const { recordAuditLog } = require('../utils/audit');
 
 const createBookingSchema = z.object({
@@ -19,173 +21,213 @@ const createBookingSchema = z.object({
   estimatedQuantityQuintals: z.coerce.number().positive().max(500).optional().default(10),
 });
 
+const cancelBookingSchema = z.object({
+  reason: z.string().trim().max(250).optional(),
+});
+
+const MAX_BOOKING_TX_RETRIES = 3;
+
+function isRetryableTxConflict(err) {
+  if (!err || !err.code) return false;
+  if (err.code === 'P2034') return true;
+  if (err.code === 'P2002') {
+    const target = Array.isArray(err.meta?.target) ? err.meta.target.join(',') : String(err.meta?.target || '');
+    return target.includes('tokenNumber') || target.includes('QueueToken');
+  }
+  return false;
+}
+
 async function createBooking(req, res, next) {
   try {
     const { centreId, slotId, cropType, estimatedQuantityQuintals } = req.validated;
     const farmerId = req.user.id;
 
-    const booking = await prisma.$transaction(async (tx) => {
-      const centre = await tx.procurementCentre.findUnique({
-        where: { id: centreId },
-        include: { capacity: true },
-      });
+    let booking = null;
+    for (let attempt = 1; attempt <= MAX_BOOKING_TX_RETRIES; attempt += 1) {
+      try {
+        booking = await prisma.$transaction(async (tx) => {
+          // Row-level lock on centre serializes concurrent daily capacity checks and token numbering
+          await tx.$queryRaw`SELECT id FROM "ProcurementCentre" WHERE id = ${centreId} FOR UPDATE`;
 
-      if (!centre || !centre.isActive) {
-        throw new AppError('Selected procurement centre is not active.', 400);
+          const centre = await tx.procurementCentre.findUnique({
+            where: { id: centreId },
+            include: { capacity: true },
+          });
+
+          if (!centre || !centre.isActive) {
+            throw new AppError('Selected procurement centre is not active.', 400);
+          }
+
+          if (centre.isTemporarilyClosed) {
+            throw new AppError(
+              `This centre is temporarily closed (${centre.closureReason || 'Operational disruption'}). Please choose another centre or try later.`,
+              400
+            );
+          }
+
+          const slot = await tx.slot.findUnique({ where: { id: slotId } });
+          if (!slot || slot.centreId !== centreId || !slot.isActive) {
+            throw new AppError('Selected time slot is unavailable.', 400);
+          }
+
+          const now = new Date();
+          const today = getTodayDateString(now);
+          if (slot.slotDate < today) {
+            throw new AppError('Cannot book a slot for a past date.', 400);
+          }
+          if (slot.slotDate === today && slot.endTime) {
+            const currentMin = now.getHours() * 60 + now.getMinutes();
+            if (parseTimeToMinutes(slot.endTime) <= currentMin) {
+              throw new AppError(
+                'This time slot has already ended for today. Please choose an upcoming slot.',
+                400
+              );
+            }
+          }
+
+          // Prevent duplicate active booking for same farmer at same centre on same date
+          const duplicate = await tx.booking.findFirst({
+            where: {
+              farmerId,
+              centreId,
+              bookingDate: slot.slotDate,
+              status: { in: ['CONFIRMED', 'IN_PROGRESS'] },
+            },
+          });
+
+          if (duplicate) {
+            throw new AppError(
+              `You already have an active booking at ${centre.name} on ${slot.slotDate}. Cancel it first if you wish to rebook.`,
+              409
+            );
+          }
+
+          // Check daily total active bookings vs centre dailyCapacity (protected by centre FOR UPDATE lock)
+          const activeDayBookings = await tx.booking.count({
+            where: {
+              centreId,
+              bookingDate: slot.slotDate,
+              status: { not: 'CANCELLED' },
+            },
+          });
+          if (activeDayBookings >= centre.dailyCapacity) {
+            throw new AppError('Centre daily booking capacity is full for this date.', 400);
+          }
+
+          // Atomic slot increment prevents slot-level overbooking
+          const updatedSlot = await tx.slot.updateMany({
+            where: {
+              id: slotId,
+              bookedCount: { lt: slot.maxBookings },
+            },
+            data: {
+              bookedCount: { increment: 1 },
+            },
+          });
+
+          if (updatedSlot.count === 0) {
+            throw new AppError('This time slot just filled up. Please choose another available slot.', 409);
+          }
+
+          // Generate unique sequential token number per (centreId, queueDate)
+          const lastToken = await tx.queueToken.findFirst({
+            where: { centreId, queueDate: slot.slotDate },
+            orderBy: { tokenNumber: 'desc' },
+          });
+          const nextTokenNumber = (lastToken?.tokenNumber || 0) + 1;
+          const tokenCode = `T-${String(nextTokenNumber).padStart(3, '0')}`;
+
+          const newBooking = await tx.booking.create({
+            data: {
+              farmerId,
+              centreId,
+              slotId,
+              bookingDate: slot.slotDate,
+              cropType,
+              estimatedQuantityQuintals,
+              status: 'CONFIRMED',
+              isDemo: req.user.isDemo || centre.isDemo,
+            },
+          });
+
+          const createdToken = await tx.queueToken.create({
+            data: {
+              bookingId: newBooking.id,
+              centreId,
+              queueDate: slot.slotDate,
+              tokenNumber: nextTokenNumber,
+              tokenCode,
+              status: 'WAITING',
+              isDemo: newBooking.isDemo,
+            },
+          });
+
+          await tx.procurementTracking.create({
+            data: {
+              bookingId: newBooking.id,
+              stage: 'GATE',
+              status: 'PENDING',
+              notes: 'Slot booked; awaiting arrival at procurement centre gate.',
+              updatedById: farmerId,
+              isDemo: newBooking.isDemo,
+            },
+          });
+
+          const etaSummary = await recalculateCentreQueueEtas(
+            centreId,
+            slot.slotDate,
+            { notifyOnShift: false },
+            tx
+          );
+
+          const myTokenData = etaSummary?.updatedTokens?.find((t) => t.id === createdToken.id);
+
+          await createNotification(
+            {
+              userId: farmerId,
+              bookingId: newBooking.id,
+              centreId,
+              type: 'BOOKING_CONFIRMED',
+              title: `Slot Booked — Token ${tokenCode}`,
+              message: `Confirmed at ${centre.name} on ${slot.slotDate} (${slot.startTime}–${slot.endTime}). Token: ${tokenCode}. Estimated wait: ${
+                myTokenData?.estimatedWaitMinutes ?? 0
+              } min. Recommended arrival: ${myTokenData?.recommendedArrivalTime ?? slot.startTime}.`,
+              isDemo: newBooking.isDemo,
+            },
+            tx
+          );
+
+          await recordAuditLog(
+            {
+              userId: farmerId,
+              role: req.user.role,
+              action: 'BOOKING_CREATED',
+              entityType: 'Booking',
+              entityId: newBooking.id,
+              details: { centreId, slotId, tokenCode, bookingDate: slot.slotDate },
+              isDemo: newBooking.isDemo,
+            },
+            tx
+          );
+
+          return tx.booking.findUnique({
+            where: { id: newBooking.id },
+            include: {
+              centre: { include: { capacity: true } },
+              slot: true,
+              queueToken: true,
+              trackingEvents: { orderBy: { createdAt: 'asc' } },
+            },
+          });
+        });
+        break;
+      } catch (txErr) {
+        if (attempt < MAX_BOOKING_TX_RETRIES && isRetryableTxConflict(txErr)) {
+          continue;
+        }
+        throw txErr;
       }
-
-      if (centre.isTemporarilyClosed) {
-        throw new AppError(
-          `This centre is temporarily closed (${centre.closureReason || 'Operational disruption'}). Please choose another centre or try later.`,
-          400
-        );
-      }
-
-      const slot = await tx.slot.findUnique({ where: { id: slotId } });
-      if (!slot || slot.centreId !== centreId || !slot.isActive) {
-        throw new AppError('Selected time slot is unavailable.', 400);
-      }
-
-      const today = getTodayDateString();
-      if (slot.slotDate < today) {
-        throw new AppError('Cannot book a slot for a past date.', 400);
-      }
-
-      // Prevent duplicate active booking for same farmer at same centre on same date
-      const duplicate = await tx.booking.findFirst({
-        where: {
-          farmerId,
-          centreId,
-          bookingDate: slot.slotDate,
-          status: { in: ['CONFIRMED', 'IN_PROGRESS'] },
-        },
-      });
-
-      if (duplicate) {
-        throw new AppError(
-          `You already have an active booking at ${centre.name} on ${slot.slotDate}. Cancel it first if you wish to rebook.`,
-          409
-        );
-      }
-
-      // Check daily total active bookings vs centre dailyCapacity
-      const activeDayBookings = await tx.booking.count({
-        where: {
-          centreId,
-          bookingDate: slot.slotDate,
-          status: { not: 'CANCELLED' },
-        },
-      });
-      if (activeDayBookings >= centre.dailyCapacity) {
-        throw new AppError('Centre daily booking capacity is full for this date.', 400);
-      }
-
-      // Atomic slot increment prevents race-condition overbooking
-      const updatedSlot = await tx.slot.updateMany({
-        where: {
-          id: slotId,
-          bookedCount: { lt: slot.maxBookings },
-        },
-        data: {
-          bookedCount: { increment: 1 },
-        },
-      });
-
-      if (updatedSlot.count === 0) {
-        throw new AppError('This time slot just filled up. Please choose another available slot.', 409);
-      }
-
-      // Generate unique sequential token number per (centreId, queueDate)
-      const lastToken = await tx.queueToken.findFirst({
-        where: { centreId, queueDate: slot.slotDate },
-        orderBy: { tokenNumber: 'desc' },
-      });
-      const nextTokenNumber = (lastToken?.tokenNumber || 0) + 1;
-      const tokenCode = `T-${String(nextTokenNumber).padStart(3, '0')}`;
-
-      const newBooking = await tx.booking.create({
-        data: {
-          farmerId,
-          centreId,
-          slotId,
-          bookingDate: slot.slotDate,
-          cropType,
-          estimatedQuantityQuintals,
-          status: 'CONFIRMED',
-          isDemo: req.user.isDemo || centre.isDemo,
-        },
-      });
-
-      const createdToken = await tx.queueToken.create({
-        data: {
-          bookingId: newBooking.id,
-          centreId,
-          queueDate: slot.slotDate,
-          tokenNumber: nextTokenNumber,
-          tokenCode,
-          status: 'WAITING',
-          isDemo: newBooking.isDemo,
-        },
-      });
-
-      await tx.procurementTracking.create({
-        data: {
-          bookingId: newBooking.id,
-          stage: 'GATE',
-          status: 'PENDING',
-          notes: 'Slot booked; awaiting arrival at procurement centre gate.',
-          updatedById: farmerId,
-          isDemo: newBooking.isDemo,
-        },
-      });
-
-      const etaSummary = await recalculateCentreQueueEtas(
-        centreId,
-        slot.slotDate,
-        { notifyOnShift: false },
-        tx
-      );
-
-      const myTokenData = etaSummary?.updatedTokens?.find((t) => t.id === createdToken.id);
-
-      await createNotification(
-        {
-          userId: farmerId,
-          bookingId: newBooking.id,
-          centreId,
-          type: 'BOOKING_CONFIRMED',
-          title: `Slot Booked — Token ${tokenCode}`,
-          message: `Confirmed at ${centre.name} on ${slot.slotDate} (${slot.startTime}–${slot.endTime}). Token: ${tokenCode}. Estimated wait: ${
-            myTokenData?.estimatedWaitMinutes ?? 0
-          } min. Recommended arrival: ${myTokenData?.recommendedArrivalTime ?? slot.startTime}.`,
-          isDemo: newBooking.isDemo,
-        },
-        tx
-      );
-
-      await recordAuditLog(
-        {
-          userId: farmerId,
-          role: req.user.role,
-          action: 'BOOKING_CREATED',
-          entityType: 'Booking',
-          entityId: newBooking.id,
-          details: { centreId, slotId, tokenCode, bookingDate: slot.slotDate },
-          isDemo: newBooking.isDemo,
-        },
-        tx
-      );
-
-      return tx.booking.findUnique({
-        where: { id: newBooking.id },
-        include: {
-          centre: { include: { capacity: true } },
-          slot: true,
-          queueToken: true,
-          trackingEvents: { orderBy: { createdAt: 'asc' } },
-        },
-      });
-    });
+    }
 
     return res.status(201).json({
       success: true,
@@ -264,9 +306,7 @@ async function getMyBookings(req, res, next) {
           activeTokens.find((t) => t.status === 'CALLED') ||
           null;
 
-        const myIndex = activeTokens.findIndex((t) => t.id === b.queueToken.id);
-        const farmersAhead =
-          b.queueToken.status === 'PROCESSING' ? 0 : Math.max(0, myIndex);
+        const farmersAhead = calculateFarmersAhead(activeTokens, b.queueToken);
 
         const etaSnapshot = buildEtaSnapshot({
           farmersAhead,
@@ -306,8 +346,8 @@ async function getMyBookings(req, res, next) {
 
 async function cancelBooking(req, res, next) {
   try {
-    const bookingId = Number(req.params.id);
-    const reason = req.body?.reason || 'Cancelled by farmer';
+    const bookingId = parsePositiveIntId(req.params.id, 'booking ID');
+    const reason = (req.validated?.reason ?? req.body?.reason ?? '').trim() || 'Cancelled by farmer';
 
     const cancelled = await prisma.$transaction(async (tx) => {
       const booking = await tx.booking.findUnique({
@@ -399,6 +439,7 @@ async function cancelBooking(req, res, next) {
 
 module.exports = {
   createBookingSchema,
+  cancelBookingSchema,
   createBooking,
   getMyBookings,
   cancelBooking,

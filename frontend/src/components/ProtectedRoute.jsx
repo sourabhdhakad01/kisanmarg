@@ -1,13 +1,16 @@
 import { Navigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
+import { useLanguage } from '../context/LanguageContext';
+import Footer from './Footer';
 
 export default function ProtectedRoute({ allowedRoles, children }) {
   const { user, loading } = useAuth();
+  const { t } = useLanguage();
 
   if (loading) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-slate-50">
-        <div className="text-sm font-medium text-slate-600">Loading KisanSathi session...</div>
+        <div className="text-sm font-medium text-slate-600">{t('brand.loadingSession')}</div>
       </div>
     );
   }
@@ -26,5 +29,10 @@ export default function ProtectedRoute({ allowedRoles, children }) {
     return <Navigate to={home} replace />;
   }
 
-  return children;
+  return (
+    <div className="min-h-screen flex flex-col bg-slate-50">
+      <div className="flex-1">{children}</div>
+      <Footer />
+    </div>
+  );
 }

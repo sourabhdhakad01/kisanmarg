@@ -5,6 +5,248 @@ const { upsertCentreCapacity } = require('../src/services/capacityService');
 const { ensureSlotsForDate } = require('../src/services/slotService');
 const { recalculateCentreQueueEtas } = require('../src/services/etaService');
 
+const DEMO_ADMIN_PHONE = '9000000001';
+
+const SEHORE_FARMER_DEFS = [
+  {
+    fullName: 'Mohanlal Parmar',
+    phone: '9800000101',
+    village: 'Ashta',
+    district: 'Sehore',
+    state: 'Madhya Pradesh',
+    farmerIdCode: 'DEMO-SEH-201',
+    crop: 'Wheat',
+    qty: 16,
+  },
+  {
+    fullName: 'Kamla Bai',
+    phone: '9800000102',
+    village: 'Ichhawar',
+    district: 'Sehore',
+    state: 'Madhya Pradesh',
+    farmerIdCode: 'DEMO-SEH-202',
+    crop: 'Soybean',
+    qty: 14,
+  },
+  {
+    fullName: 'Rajendra Mewada',
+    phone: '9800000103',
+    village: 'Nasrullaganj',
+    district: 'Sehore',
+    state: 'Madhya Pradesh',
+    farmerIdCode: 'DEMO-SEH-203',
+    crop: 'Wheat',
+    qty: 20,
+  },
+  {
+    fullName: 'Savita Gour',
+    phone: '9800000104',
+    village: 'Budhni',
+    district: 'Sehore',
+    state: 'Madhya Pradesh',
+    farmerIdCode: 'DEMO-SEH-204',
+    crop: 'Gram',
+    qty: 12,
+  },
+  {
+    fullName: 'Bhagwan Singh',
+    phone: '9800000105',
+    village: 'Shyampur',
+    district: 'Sehore',
+    state: 'Madhya Pradesh',
+    farmerIdCode: 'DEMO-SEH-205',
+    crop: 'Wheat',
+    qty: 18,
+  },
+];
+
+const BHOPAL_FARMER_DEFS = [
+  {
+    fullName: 'Ramcharan Kushwaha',
+    phone: '9800000201',
+    village: 'Berasia',
+    district: 'Bhopal',
+    state: 'Madhya Pradesh',
+    farmerIdCode: 'DEMO-BPL-301',
+    crop: 'Wheat',
+    qty: 15,
+  },
+  {
+    fullName: 'Laxmi Vishwakarma',
+    phone: '9800000202',
+    village: 'Phanda',
+    district: 'Bhopal',
+    state: 'Madhya Pradesh',
+    farmerIdCode: 'DEMO-BPL-302',
+    crop: 'Soybean',
+    qty: 13,
+  },
+  {
+    fullName: 'Devendra Ahirwar',
+    phone: '9800000203',
+    village: 'Kolar',
+    district: 'Bhopal',
+    state: 'Madhya Pradesh',
+    farmerIdCode: 'DEMO-BPL-303',
+    crop: 'Wheat',
+    qty: 21,
+  },
+  {
+    fullName: 'Anita Sahu',
+    phone: '9800000204',
+    village: 'Misrod',
+    district: 'Bhopal',
+    state: 'Madhya Pradesh',
+    farmerIdCode: 'DEMO-BPL-304',
+    crop: 'Gram',
+    qty: 10,
+  },
+  {
+    fullName: 'Prem Narayan Lodhi',
+    phone: '9800000205',
+    village: 'Ratibad',
+    district: 'Bhopal',
+    state: 'Madhya Pradesh',
+    farmerIdCode: 'DEMO-BPL-305',
+    crop: 'Wheat',
+    qty: 17,
+  },
+];
+
+/**
+ * Idempotently ensures at least `targetWaiting` WAITING demo farmers exist at `centre` for `today`.
+ * Respects existing tokens, dailyCapacity, and slot maxBookings without creating duplicates.
+ */
+async function seedCentreWaitingQueue(tx, { centre, farmerDefs, farmerHash, today, targetWaiting = 5 }) {
+  const existingTokens = await tx.queueToken.findMany({
+    where: { centreId: centre.id, queueDate: today },
+    orderBy: { tokenNumber: 'desc' },
+  });
+  const currentWaiting = existingTokens.filter((t) => t.status === 'WAITING').length;
+  if (currentWaiting >= targetWaiting) {
+    return 0;
+  }
+
+  let nextTokenNumber = (existingTokens[0]?.tokenNumber || 0) + 1;
+  const slots = await ensureSlotsForDate(centre, today, tx);
+  let activeDayBookings = await tx.booking.count({
+    where: { centreId: centre.id, bookingDate: today, status: { not: 'CANCELLED' } },
+  });
+
+  let createdCount = 0;
+  for (let i = 0; i < farmerDefs.length; i += 1) {
+    if (currentWaiting + createdCount >= targetWaiting) break;
+    if (activeDayBookings >= centre.dailyCapacity) break;
+
+    const meta = farmerDefs[i];
+    const user = await tx.user.upsert({
+      where: { phone: meta.phone },
+      update: {
+        fullName: meta.fullName,
+        passwordHash: farmerHash,
+        role: 'FARMER',
+        isActive: true,
+        isDemo: true,
+      },
+      create: {
+        fullName: meta.fullName,
+        phone: meta.phone,
+        passwordHash: farmerHash,
+        role: 'FARMER',
+        isActive: true,
+        isDemo: true,
+        farmerProfile: {
+          create: {
+            village: meta.village,
+            district: meta.district,
+            state: meta.state,
+            farmerIdCode: meta.farmerIdCode,
+            isDemo: true,
+          },
+        },
+      },
+    });
+
+    const existingBooking = await tx.booking.findFirst({
+      where: {
+        farmerId: user.id,
+        centreId: centre.id,
+        bookingDate: today,
+        status: { in: ['CONFIRMED', 'IN_PROGRESS'] },
+      },
+    });
+    if (existingBooking) continue;
+
+    // Pick first active slot with available spots (distributing across slots 0 and 1)
+    const preferredOrder = [slots[i < 3 ? 0 : 1], ...slots].filter(Boolean);
+    const chosenSlot = preferredOrder.find((s) => s.isActive && s.bookedCount < s.maxBookings);
+    if (!chosenSlot) break;
+
+    const tokenNumber = nextTokenNumber++;
+    const tokenCode = `T-${String(tokenNumber).padStart(3, '0')}`;
+
+    const booking = await tx.booking.create({
+      data: {
+        farmerId: user.id,
+        centreId: centre.id,
+        slotId: chosenSlot.id,
+        bookingDate: today,
+        cropType: meta.crop,
+        estimatedQuantityQuintals: meta.qty,
+        status: 'CONFIRMED',
+        isDemo: true,
+      },
+    });
+
+    await tx.slot.update({
+      where: { id: chosenSlot.id },
+      data: { bookedCount: { increment: 1 } },
+    });
+    chosenSlot.bookedCount += 1;
+    activeDayBookings += 1;
+
+    await tx.queueToken.create({
+      data: {
+        bookingId: booking.id,
+        centreId: centre.id,
+        queueDate: today,
+        tokenNumber,
+        tokenCode,
+        status: 'WAITING',
+        isDemo: true,
+      },
+    });
+
+    await tx.procurementTracking.create({
+      data: {
+        bookingId: booking.id,
+        stage: 'GATE',
+        status: 'PENDING',
+        notes: 'Slot booked; awaiting turn at gate (Demo).',
+        updatedById: user.id,
+        isDemo: true,
+      },
+    });
+
+    await tx.notification.create({
+      data: {
+        userId: user.id,
+        bookingId: booking.id,
+        centreId: centre.id,
+        type: 'BOOKING_CONFIRMED',
+        title: `Demo Booking Confirmed — ${tokenCode}`,
+        message: `Booked at ${centre.name} for ${today} (${chosenSlot.startTime}–${chosenSlot.endTime}).`,
+        isDemo: true,
+      },
+    });
+
+    createdCount += 1;
+  }
+
+  await recalculateCentreQueueEtas(centre.id, today, { notifyOnShift: false }, tx);
+  return createdCount;
+}
+
 async function clearDemoRecords(tx) {
   await tx.auditLog.deleteMany({ where: { isDemo: true } });
   await tx.simulationEvent.deleteMany({ where: { isDemo: true } });
@@ -15,16 +257,17 @@ async function clearDemoRecords(tx) {
   await tx.booking.deleteMany({ where: { isDemo: true } });
   await tx.slot.deleteMany({ where: { isDemo: true } });
   await tx.farmerProfile.deleteMany({ where: { isDemo: true } });
-  await tx.user.deleteMany({ where: { isDemo: true } });
+  // Keep Demo Admin row in place (upserted below) so an active Demo Admin session/audit FK stays valid
+  await tx.user.deleteMany({ where: { isDemo: true, phone: { not: DEMO_ADMIN_PHONE } } });
   await tx.procurementCentre.deleteMany({ where: { isDemo: true } });
 }
 
-async function seedDemoData({ resetExistingDemo = false } = {}) {
+async function seedDemoData({ resetExistingDemo = false, tx: externalTx = null } = {}) {
   const today = getDateOffsetString(0);
   const tomorrow = getDateOffsetString(1);
   const dayAfter = getDateOffsetString(2);
 
-  return prisma.$transaction(async (tx) => {
+  const runInTx = async (tx) => {
     if (resetExistingDemo) {
       await clearDemoRecords(tx);
     } else {
@@ -104,10 +347,60 @@ async function seedDemoData({ resetExistingDemo = false } = {}) {
       tx
     );
 
+    const bhopalCentre = await tx.procurementCentre.upsert({
+      where: { code: 'KC-BPL-03' },
+      update: {
+        name: 'Bhopal Procurement Hub (Demo)',
+        village: 'Karond Yard (Demo)',
+        district: 'Bhopal',
+        state: 'Madhya Pradesh',
+        address: 'Demo Agricultural Yard, Bhopal, Madhya Pradesh (Demo Location)',
+        openTime: '09:00',
+        closeTime: '17:00',
+        dailyCapacity: 40,
+        defaultAvgMinutes: 5,
+        arrivalBufferMinutes: 15,
+        isActive: true,
+        isTemporarilyClosed: false,
+        isDemo: true,
+      },
+      create: {
+        name: 'Bhopal Procurement Hub (Demo)',
+        code: 'KC-BPL-03',
+        village: 'Karond Yard (Demo)',
+        district: 'Bhopal',
+        state: 'Madhya Pradesh',
+        address: 'Demo Agricultural Yard, Bhopal, Madhya Pradesh (Demo Location)',
+        openTime: '09:00',
+        closeTime: '17:00',
+        dailyCapacity: 40,
+        defaultAvgMinutes: 5,
+        arrivalBufferMinutes: 15,
+        isActive: true,
+        isTemporarilyClosed: false,
+        isDemo: true,
+      },
+    });
+
+    await upsertCentreCapacity(
+      bhopalCentre.id,
+      {
+        baselineDailyCapacity: 40,
+        machineCapacity: 40,
+        labourCapacity: 40,
+        storageCapacity: 40,
+        transportCapacity: 40,
+        speedMultiplier: 1.0,
+        machineOperational: true,
+      },
+      tx
+    );
+
     // 2. Generate Slots for 3 days
     for (const dateStr of [today, tomorrow, dayAfter]) {
       await ensureSlotsForDate(indoreCentre, dateStr, tx);
       await ensureSlotsForDate(sehoreCentre, dateStr, tx);
+      await ensureSlotsForDate(bhopalCentre, dateStr, tx);
     }
 
     const indoreSlotsToday = await tx.slot.findMany({
@@ -122,12 +415,22 @@ async function seedDemoData({ resetExistingDemo = false } = {}) {
       bcrypt.hash('Farmer@123', 10),
     ]);
 
-    const admin = await tx.user.create({
-      data: {
+    const admin = await tx.user.upsert({
+      where: { phone: DEMO_ADMIN_PHONE },
+      update: {
         fullName: 'Dr. Ananya Sharma (Demo Admin)',
-        phone: '9000000001',
         passwordHash: adminHash,
         role: 'ADMIN',
+        assignedCentreId: null,
+        isActive: true,
+        isDemo: true,
+      },
+      create: {
+        fullName: 'Dr. Ananya Sharma (Demo Admin)',
+        phone: DEMO_ADMIN_PHONE,
+        passwordHash: adminHash,
+        role: 'ADMIN',
+        isActive: true,
         isDemo: true,
       },
     });
@@ -150,6 +453,27 @@ async function seedDemoData({ resetExistingDemo = false } = {}) {
         passwordHash: opHash,
         role: 'OPERATOR',
         assignedCentreId: sehoreCentre.id,
+        isDemo: true,
+      },
+    });
+
+    await tx.user.upsert({
+      where: { phone: '9000000004' },
+      update: {
+        fullName: 'Amit Verma (Bhopal Operator)',
+        passwordHash: opHash,
+        role: 'OPERATOR',
+        assignedCentreId: bhopalCentre.id,
+        isActive: true,
+        isDemo: true,
+      },
+      create: {
+        fullName: 'Amit Verma (Bhopal Operator)',
+        phone: '9000000004',
+        passwordHash: opHash,
+        role: 'OPERATOR',
+        assignedCentreId: bhopalCentre.id,
+        isActive: true,
         isDemo: true,
       },
     });
@@ -215,6 +539,36 @@ async function seedDemoData({ resetExistingDemo = false } = {}) {
         crop: 'Wheat',
         qty: 14,
       },
+      {
+        fullName: 'Dinesh Solanki',
+        phone: '9800000007',
+        village: 'Hatod',
+        district: 'Indore',
+        state: 'Madhya Pradesh',
+        farmerIdCode: 'DEMO-MP-107',
+        crop: 'Soybean',
+        qty: 16,
+      },
+      {
+        fullName: 'Rekha Malviya',
+        phone: '9800000008',
+        village: 'Betma',
+        district: 'Indore',
+        state: 'Madhya Pradesh',
+        farmerIdCode: 'DEMO-MP-108',
+        crop: 'Wheat',
+        qty: 19,
+      },
+      {
+        fullName: 'Harish Thakur',
+        phone: '9800000009',
+        village: 'Kshipra',
+        district: 'Indore',
+        state: 'Madhya Pradesh',
+        farmerIdCode: 'DEMO-MP-109',
+        crop: 'Gram',
+        qty: 11,
+      },
     ];
 
     const farmers = [];
@@ -240,13 +594,14 @@ async function seedDemoData({ resetExistingDemo = false } = {}) {
       farmers.push({ user: created, meta: f });
     }
 
-    // 4. Seed realistic today's queue at Indore (3 completed, 1 processing, 2 waiting)
+    // 4. Seed realistic today's queue at Indore (3 completed, 1 processing, 5 waiting)
     const now = new Date();
     const durations = [4.5, 5.5, 5.0];
 
     for (let i = 0; i < farmers.length; i += 1) {
       const { user, meta } = farmers[i];
-      const slot = indoreSlotsToday[i < 3 ? 0 : 1] || indoreSlotsToday[0];
+      const slotIndex = i < 3 ? 0 : i < 7 ? 1 : 2;
+      const slot = indoreSlotsToday[slotIndex] || indoreSlotsToday[0];
       const tokenNumber = i + 1;
       const tokenCode = `T-${String(tokenNumber).padStart(3, '0')}`;
 
@@ -382,6 +737,25 @@ async function seedDemoData({ resetExistingDemo = false } = {}) {
 
     await recalculateCentreQueueEtas(indoreCentre.id, today, { notifyOnShift: false }, tx);
 
+    // 5. Seed at least 5 WAITING demo farmers at Sehore and Bhopal
+    const sehoreAdded = await seedCentreWaitingQueue(tx, {
+      centre: sehoreCentre,
+      farmerDefs: SEHORE_FARMER_DEFS,
+      farmerHash,
+      today,
+      targetWaiting: 5,
+    });
+
+    const bhopalAdded = await seedCentreWaitingQueue(tx, {
+      centre: bhopalCentre,
+      farmerDefs: BHOPAL_FARMER_DEFS,
+      farmerHash,
+      today,
+      targetWaiting: 5,
+    });
+
+    const totalSeededFarmers = farmers.length + sehoreAdded + bhopalAdded;
+
     await tx.simulationEvent.create({
       data: {
         centreId: sehoreCentre.id,
@@ -402,20 +776,33 @@ async function seedDemoData({ resetExistingDemo = false } = {}) {
         role: 'ADMIN',
         action: 'DEMO_ENVIRONMENT_SEEDED',
         entityType: 'System',
-        details: { today, centres: 2, farmers: farmers.length },
+        details: { today, centres: 3, farmers: totalSeededFarmers },
         isDemo: true,
       },
     });
 
     return {
       skipped: false,
+      demoAdminId: admin.id,
       counts: {
-        centres: 2,
-        farmers: farmers.length,
-        bookings: farmers.length,
+        centres: 3,
+        farmers: totalSeededFarmers,
+        bookings: totalSeededFarmers,
       },
     };
-  });
+  };
+
+  if (externalTx) {
+    return runInTx(externalTx);
+  }
+  return prisma.$transaction(runInTx);
 }
 
-module.exports = { seedDemoData };
+module.exports = {
+  seedDemoData,
+  clearDemoRecords,
+  seedCentreWaitingQueue,
+  SEHORE_FARMER_DEFS,
+  BHOPAL_FARMER_DEFS,
+  DEMO_ADMIN_PHONE,
+};

@@ -1,5 +1,6 @@
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
+import { LanguageProvider, useLanguage } from './context/LanguageContext';
 import ProtectedRoute from './components/ProtectedRoute';
 import LoginPage from './pages/auth/LoginPage';
 import RegisterPage from './pages/auth/RegisterPage';
@@ -9,10 +10,11 @@ import AdminDashboard from './pages/admin/AdminDashboard';
 
 function RootRedirect() {
   const { user, loading } = useAuth();
+  const { t } = useLanguage();
   if (loading) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-slate-50 text-sm text-slate-600">
-        Loading KisanSathi...
+        {t('brand.loadingApp')}
       </div>
     );
   }
@@ -24,43 +26,45 @@ function RootRedirect() {
 
 export default function App() {
   return (
-    <AuthProvider>
-      <BrowserRouter>
-        <Routes>
-          <Route path="/" element={<RootRedirect />} />
-          <Route path="/login" element={<LoginPage />} />
-          <Route path="/register" element={<RegisterPage />} />
+    <LanguageProvider>
+      <AuthProvider>
+        <BrowserRouter>
+          <Routes>
+            <Route path="/" element={<RootRedirect />} />
+            <Route path="/login" element={<LoginPage />} />
+            <Route path="/register" element={<RegisterPage />} />
 
-          <Route
-            path="/farmer"
-            element={
-              <ProtectedRoute allowedRoles={['FARMER']}>
-                <FarmerDashboard />
-              </ProtectedRoute>
-            }
-          />
+            <Route
+              path="/farmer"
+              element={
+                <ProtectedRoute allowedRoles={['FARMER']}>
+                  <FarmerDashboard />
+                </ProtectedRoute>
+              }
+            />
 
-          <Route
-            path="/operator"
-            element={
-              <ProtectedRoute allowedRoles={['OPERATOR', 'ADMIN']}>
-                <OperatorDashboard />
-              </ProtectedRoute>
-            }
-          />
+            <Route
+              path="/operator"
+              element={
+                <ProtectedRoute allowedRoles={['OPERATOR', 'ADMIN']}>
+                  <OperatorDashboard />
+                </ProtectedRoute>
+              }
+            />
 
-          <Route
-            path="/admin"
-            element={
-              <ProtectedRoute allowedRoles={['ADMIN']}>
-                <AdminDashboard />
-              </ProtectedRoute>
-            }
-          />
+            <Route
+              path="/admin"
+              element={
+                <ProtectedRoute allowedRoles={['ADMIN']}>
+                  <AdminDashboard />
+                </ProtectedRoute>
+              }
+            />
 
-          <Route path="*" element={<Navigate to="/" replace />} />
-        </Routes>
-      </BrowserRouter>
-    </AuthProvider>
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Routes>
+        </BrowserRouter>
+      </AuthProvider>
+    </LanguageProvider>
   );
 }

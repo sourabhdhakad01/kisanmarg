@@ -1,6 +1,7 @@
 const express = require('express');
 const {
   createBookingSchema,
+  cancelBookingSchema,
   createBooking,
   getMyBookings,
   cancelBooking,
@@ -12,6 +13,12 @@ const router = express.Router();
 
 router.get('/my', authenticate, authorize('FARMER'), getMyBookings);
 router.post('/', authenticate, authorize('FARMER'), validateBody(createBookingSchema), createBooking);
-router.patch('/:id/cancel', authenticate, authorize('FARMER', 'ADMIN'), cancelBooking);
+router.patch(
+  '/:id/cancel',
+  authenticate,
+  authorize('FARMER', 'ADMIN'),
+  validateBody(cancelBookingSchema),
+  cancelBooking
+);
 
 module.exports = router;
